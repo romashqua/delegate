@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>delegate · кластер</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>delegate</h1>
+      <span class="sub">локальный кластер</span>
+    </div>
+    <div class="filters">
+      <label>Период
+        <select id="since">
+          <option value="1">24 часа</option>
+          <option value="7">7 дней</option>
+          <option value="30" selected>30 дней</option>
+          <option value="90">90 дней</option>
+        </select>
+      </label>
+      <label>Репозиторий
+        <select id="repo"><option value="">все</option></select>
+      </label>
+      <span id="updated" class="muted" aria-live="polite"></span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main>
+    <section aria-labelledby="h-now">
+      <h2 id="h-now">Сейчас</h2>
+      <div id="nodes" class="nodes"></div>
+      <div id="active"></div>
+    </section>
+
+    <section aria-labelledby="h-period">
+      <h2 id="h-period">За период</h2>
+      <div id="kpis" class="kpis"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-daily">
+      <div class="card-head">
+        <h3 id="h-daily">Запуски по дням</h3>
+        <div id="legend-daily" class="legend"></div>
+      </div>
+      <div id="daily" class="chart"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-workers">
+      <div class="card-head">
+        <h3 id="h-workers">Исполнители</h3>
+        <div id="legend-workers" class="legend"></div>
+      </div>
+      <div id="workers-chart" class="chart"></div>
+      <div id="workers-table"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="card" aria-labelledby="h-reviewers">
+        <h3 id="h-reviewers">Ревьюеры</h3>
+        <div id="reviewers"></div>
+      </section>
+      <section class="card" aria-labelledby="h-ask">
+        <h3 id="h-ask">delegate ask и разведка</h3>
+        <div id="asks"></div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="h-runs">
+      <div class="card-head">
+        <h3 id="h-runs">Последние запуски</h3>
+        <span id="runs-total" class="muted"></span>
+      </div>
+      <div id="runs"></div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

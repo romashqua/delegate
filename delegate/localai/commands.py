@@ -22,6 +22,7 @@ from .sandbox import sandbox_kind
 from .scope_rules import build_scope
 from .state import RunRequest
 from .stats import stats_report
+from .webui import serve
 
 EXIT_OK, EXIT_ACT, EXIT_INPUT = 0, 1, 2
 MAX_TEXT_BYTES = 200_000
@@ -160,3 +161,9 @@ def cmd_stats(args: argparse.Namespace) -> Result:
         raise DelegateError("--since: не меньше 1 дня")
     repo = str(gitops.repo_root(Path(args.repo))) if args.repo else None
     return stats_report(args.since, repo), EXIT_OK
+
+
+def cmd_ui(args: argparse.Namespace) -> Result:
+    if not 1 <= args.port <= 65535:
+        raise DelegateError("--port: от 1 до 65535")
+    return serve(_config(args), args.port, open_browser=not args.no_open), EXIT_OK

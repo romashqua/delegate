@@ -6,7 +6,7 @@ from localai.paths import ask_log
 from localai.procs import append_private
 from localai.review import Review
 from localai.state import QA, Round, RunRequest, RunState, ScoutView, Target, save_state
-from localai.stats import stats_report
+from localai.stats import recent_runs, spec_title, stats_report
 
 NOW = time.time()
 
@@ -16,13 +16,15 @@ def _round(by="worker", verdict=None, reviewer="mac", violations=()):
     return Round(0, by, True, None, ("a.py",), (), violations, "c" * 40, True, "", None, review, 1.0)
 
 
-def _run(index, worker, status, seconds, rounds=(), questions=(), scout=None, repo="/repo", age_days=0.0):
+def _run(index, worker, status, seconds, rounds=(), questions=(), scout=None, repo="/repo", age_days=0.0,
+         phase="done"):
     run_id = f"20261002-12{index:04d}-abcdef"
     request = RunRequest(repo, "spec", ("a.py",), (), "t", "big", "auto", "auto", 1, "session", "session", 60)
     started = NOW - age_days * 86400 - seconds
     state = RunState(
         run_id, request, "b", "/wt", "base", "main", "head", "g", Target(worker, f"model-{worker}") if worker else None,
-        None, (), None, tuple(questions), tuple(rounds), (), (), "done", status, None, None, started, started + seconds,
+        None, (), None, tuple(questions), tuple(rounds), (), (), phase, status, None, None, started,
+        started + seconds if phase == "done" else None,
         scout,
     )
     save_state(state)
@@ -88,3 +90,86 @@ def test_stats_with_no_data_and_broken_lines():
     report = stats_report(since_days=7, repo=None)
 
     assert report["workers"] == {} and report["ask"] == {} and report["auto"] == {"runs": 0, "statuses": {}}
+
+
+def test_stats_daily_counts_statuses_per_local_day():
+    _run(1, "mac", "ok", 10)
+    _run(2, "mac", "tests_failed", 10)
+    _run(3, "mac", "ok", 10, age_days=2)
+
+    daily = stats_report(since_days=30, repo=None, with_daily=True)["daily"]
+
+    today = time.strftime("%Y-%m-%d", time.localtime(NOW - 10))
+    two_days_ago = time.strftime("%Y-%m-%d", time.localtime(NOW - 2 * 86400 - 10))
+    assert daily == [
+        {"day": two_days_ago, "statuses": {"ok": 1}},
+        {"day": today, "statuses": {"ok": 1, "tests_failed": 1}},
+    ]
+
+
+def test_recent_runs_lists_runs_and_autos_newest_first_with_titles():
+    _run(1, "mac", "ok", 30, rounds=[_round(), _round(by="arbiter")], age_days=1)
+    _run(2, None, "cluster_down", 0)
+    _auto(1, "needs_human")
+
+    report = recent_runs(since_days=30, repo=None, limit=10)
+
+    assert report["total"] == 3 and report["repos"] == ["/repo"]
+    assert [r["kind"] for r in report["runs"]] == ["run", "auto", "run"]
+    oldest = report["runs"][-1]
+    assert oldest == {
+        "run_id": "20261002-120001-abcdef", "kind": "run", "repo": "/repo", "title": "spec", "worker": "mac",
+        "reviewer": None, "status": "ok", "phase": "done", "started_at": oldest["started_at"], "seconds": 30.0,
+        "rounds": 1, "merged": False,
+    }
+    auto = report["runs"][1]
+    assert (auto["title"], auto["status"], auto["worker"], auto["rounds"]) == ("goal", "needs_human", None, 0)
+
+
+def test_recent_runs_filters_repo_but_lists_every_repo_and_respects_limit():
+    for index in range(1, 4):
+        _run(index, "mac", "ok", 10, repo="/repo")
+    _run(4, "mac", "ok", 10, repo="/other")
+
+    report = recent_runs(since_days=30, repo="/repo", limit=2)
+
+    assert report["repos"] == ["/other", "/repo"]
+    assert report["total"] == 3 and len(report["runs"]) == 2
+    assert {r["repo"] for r in report["runs"]} == {"/repo"}
+
+
+def test_title_takes_first_non_empty_line_without_markdown_heading():
+    assert spec_title("\n\n## Добавить   кэш \nподробности") == "Добавить   кэш"
+    assert len(spec_title("x" * 500)) == 120
+    assert spec_title("   \n") == ""
+
+
+def test_cli_report_has_overall_median_but_no_daily_series():
+    for index, seconds in enumerate((10, 20, 60), start=1):
+        _run(index, "mac", "ok", seconds)
+
+    report = stats_report(since_days=30, repo=None)
+
+    assert report["median_s"] == 20 and "daily" not in report
+
+
+def test_unfinished_run_without_live_process_is_stalled_everywhere():
+    _run(1, "mac", None, 10, phase="running")  # no lock holder: its delegate process died
+    _run(2, "mac", None, 10, phase="question")
+
+    report = stats_report(since_days=30, repo=None, with_daily=True)
+    rows = {r["run_id"][-13:-7]: r["status"] for r in recent_runs(30, None, 10)["runs"]}
+
+    assert report["workers"]["mac"]["statuses"] == {"stalled": 1, "question": 1}
+    assert report["daily"][0]["statuses"] == {"stalled": 1, "question": 1}
+    assert sorted(rows.values()) == ["question", "stalled"]
+
+
+def test_unfinished_run_held_by_a_live_process_is_running():
+    from localai.state import run_lock
+
+    _run(1, "mac", None, 10, phase="running")
+    with run_lock("20261002-120001-abcdef"):
+        report = stats_report(since_days=30, repo=None)
+
+    assert report["workers"]["mac"]["statuses"] == {"running": 1}

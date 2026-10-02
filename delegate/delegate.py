@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point: delegate status | ps | cloud | ask | run | answer | auto | merge | clean | stats."""
+"""Entry point: delegate status | ps | cloud | ask | run | answer | auto | merge | clean | stats | ui."""
 import sys
 from pathlib import Path
 

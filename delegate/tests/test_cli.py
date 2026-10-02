@@ -198,6 +198,11 @@ def test_ps_and_stats_exit_0(capsys, env_file, repo):
     assert code == 0 and out["repo"] == str(repo)
 
 
+def test_ui_rejects_bad_port_before_binding(capsys, env_file):
+    code, out = _main(capsys, "--env-file", str(env_file), "ui", "--port", "70000", "--no-open")
+    assert code == 2 and "--port" in out["error"]
+
+
 def test_signal_handler_stops_children_and_raises(monkeypatch):
     import signal as signal_module
 

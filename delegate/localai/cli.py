@@ -10,18 +10,14 @@ import signal
 import threading
 import traceback
 
-from . import commands, procs
+from . import commands, procs, webui
 from .config import DEFAULT_ENV_FILE
-from .errors import DelegateError
+from .errors import DelegateError, Interrupted
 from .paths import state_root
 from .procs import append_private
 
 WORKERS = ("auto", "mac", "lenovo", "nvidia")
 EXIT_INTERRUPTED = 130
-
-
-class Interrupted(Exception):
-    """SIGTERM: unwind so that `finally` blocks kill children and release slots."""
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
@@ -79,6 +75,10 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     stats.add_argument("--since", type=int, default=30)
     stats.add_argument("--repo")
     stats.set_defaults(handler=commands.cmd_stats)
+    ui = sub.add_parser("ui", help="локальная веб-панель: статистика, узлы, запуски")
+    ui.add_argument("--port", type=int, default=webui.DEFAULT_PORT)
+    ui.add_argument("--no-open", action="store_true", help="не открывать браузер")
+    ui.set_defaults(handler=commands.cmd_ui)
 
 
 def build_parser() -> argparse.ArgumentParser:
