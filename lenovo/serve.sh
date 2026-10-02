@@ -24,7 +24,44 @@ KV_TYPE="${KV_TYPE:-q8_0}"
 REASONING="${REASONING:-medium}"
 CACHE_RAM="${CACHE_RAM:-2048}" # МиБ RAM под кэш промптов; RAM нужна весам и n-gram-таблице
 CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-8}"
+# Замер Flash-Next на T14p (CPU 45 Вт, P-ядра): ubatch 512 — prefill 104, генерация 8.7 ток/с; 1024 — 154 и 8.25;
+# 2048 — 214 и 7.2 (буфер съедает VRAM экспертов). 1024 — баланс для агентов: тысячи новых токенов на ход.
+# На промпте 24K: prefill 135 ток/с, генерация 5.7, CUDA не падает (llama.cpp #29847 при 1024 не проявился).
+UBATCH="${UBATCH:-1024}"
+# Запас VRAM для --fit, МиБ: по умолчанию 1024 оставляет 1.5 ГБ пустыми; 128 — больше экспертов на GPU, генерация +11%.
+FIT_TARGET="${FIT_TARGET:-128}"
 HOST="${HOST:-$(tailscale ip -4 2>/dev/null | head -1 || true)}"
+# По потоку на каждое P-ядро гибридного Intel, с жёсткой привязкой: E-ядра тормозят общий шаг генерации.
+# Замер на Core Ultra 9 185H: prefill +10%; 12 потоков (с HT) или 14 (с E-ядрами) генерируют на 8% медленнее.
+CPU_PIN="${CPU_PIN:-1}"
+
+# expand_cpu_list "0-3,8": по номеру CPU на строку
+expand_cpu_list() {
+  local part
+  for part in ${1//,/ }; do
+    case "$part" in
+      *-*) seq "${part%-*}" "${part#*-}" ;;
+      *) echo "$part" ;;
+    esac
+  done
+}
+
+# Логические CPU, по одному на физическое P-ядро; пусто, если CPU не гибридный.
+p_core_cpus() {
+  local cpu first
+  [ -r /sys/devices/cpu_core/cpus ] || return 0
+  expand_cpu_list "$(cat /sys/devices/cpu_core/cpus)" | while read -r cpu; do
+    first="$(cut -d, -f1 </sys/devices/system/cpu/cpu"$cpu"/topology/thread_siblings_list)"
+    [ "${first%-*}" != "$cpu" ] || echo "$cpu"
+  done
+}
+
+# cpu_mask 0 1 3: шестнадцатеричная маска для --cpu-mask
+cpu_mask() {
+  local cpu mask=0
+  for cpu in "$@"; do mask=$((mask | (1 << cpu))); done
+  printf '%X\n' "$mask"
+}
 
 [ -n "$HOST" ] || die "нет Tailscale-адреса: sudo tailscale up"
 [ -x "$LLAMA_SERVER" ] || die "нет $LLAMA_SERVER — запусти lenovo/setup.sh"
@@ -51,7 +88,7 @@ args=(
   -m "$MODEL" --alias "$ALIAS" --tags "$MODEL_TAG"
   --host "$HOST" --port "$PORT" --api-key-file "$KEY_FILE"
   -c "$CTX" -np "$SLOTS" -fa on -ctk "$KV_TYPE" -ctv "$KV_TYPE"
-  --load-mode mmap --lazy-mode on --fit on
+  --load-mode mmap --lazy-mode on --fit on --fit-target "$FIT_TARGET" -ub "$UBATCH"
   --jinja "${SAMPLING[@]}"
   --ctx-checkpoints "$CTX_CHECKPOINTS" --cache-ram "$CACHE_RAM"
   --no-webui --cors-origins localhost
@@ -70,9 +107,11 @@ if [ -n "${N_CPU_MOE:-}" ]; then
 fi
 if [ -n "${THREADS:-}" ]; then
   args+=(--threads "$THREADS")
-fi
-if [ -n "${UBATCH:-}" ]; then
-  args+=(-ub "$UBATCH")
+elif [ "$CPU_PIN" = "1" ]; then
+  read -r -a pin <<<"$(p_core_cpus | tr '\n' ' ')"
+  if [ "${#pin[@]}" -gt 0 ]; then
+    args+=(--threads "${#pin[@]}" --cpu-mask "$(cpu_mask "${pin[@]}")" --cpu-strict 1)
+  fi
 fi
 
 echo "local-ai: $MODEL_CHOICE ($MODEL_TAG) на $HOST:$PORT как $ALIAS, ctx $CTX × $SLOTS слота"

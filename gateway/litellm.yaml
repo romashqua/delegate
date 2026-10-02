@@ -15,6 +15,9 @@ model_list:
       api_base: https://integrate.api.nvidia.com/v1
       api_key: os.environ/NVIDIA_NIM_API_KEY
       rpm: 40
+      # Бесплатный GLM-5.3 бывает перегружен: 2026-10-02 не отдал ни байта за 300 с. Не ждём 600 с, а уходим на glm-flash.
+      stream_timeout: 150
+      timeout: 150
   # Запасной вариант, если GLM-5.3 уберут из бесплатного каталога или он вернёт ошибку.
   # z-ai/glm-5.2 снят 2026-08-21 (HTTP 410), проверено 2026-10-02.
   - model_name: glm-flash
@@ -27,6 +30,10 @@ model_list:
 router_settings:
   fallbacks:
     - glm: ["glm-flash"]
+  # Таймаут повторять незачем: сразу запасная модель. На 429 (лимит 40 в минуту) — повтор.
+  retry_policy:
+    TimeoutErrorRetries: 0
+    RateLimitErrorRetries: 2
 
 litellm_settings:
   # Claude Code шлёт поля, которых нет в OpenAI API (thinking, metadata, context_management): отбрасываем.

@@ -168,7 +168,10 @@ Environment=MODEL_CHOICE=fast
 | `CTX`, `SLOTS` | `131072`, `2` | 2 × 64K |
 | `KV_TYPE`, `REASONING` | `q8_0`, `medium` | как на Mac; `REASONING` — только для Flash-Next |
 | `N_CPU_MOE` | авто (`--fit`) | ручная раскладка экспертов: 48 — все в RAM, меньше — часть в VRAM |
-| `THREADS`, `UBATCH` | авто, 512 | потоки CPU и физический батч |
+| `THREADS` | по одному на P-ядро, с привязкой (`CPU_PIN=0` — без неё) | потоки CPU генерации |
+| `UBATCH` | 1024 | физический батч: больше — быстрее prefill, но меньше экспертов в VRAM |
+| `FIT_TARGET` | 128 | запас VRAM для `--fit`, МиБ |
+| `CPU_PL1_W` (для `power.sh apply`) | 45 | долговременный лимит мощности CPU, Вт: прошивка T14p ставит 25 |
 | `CACHE_RAM`, `CTX_CHECKPOINTS` | `2048`, `8` | кэш промптов (МиБ) и контрольные точки на слот |
 
 Слоты узлов должны совпадать с `MAC_SLOTS` и `LENOVO_SLOTS` в `cluster.env`.
