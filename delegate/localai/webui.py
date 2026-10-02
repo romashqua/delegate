@@ -5,7 +5,8 @@ requests a browser marks as cross-site (Sec-Fetch-Site). /api/* also needs a ran
 token that lives only in this process and the browser's URL fragment: sandboxed test commands may
 reach localhost, and without it they could read other runs' metadata they cannot read on disk.
 Every route is GET and only reads; /api/live probes slot locks exactly like `delegate ps`, one at a
-time so that two tabs never see each other's probes as busy slots.
+time so that two tabs never see each other's probes as busy slots. /api/stream pushes the same live
+snapshot as server-sent events (see webstream.py).
 """
 from __future__ import annotations
 
@@ -20,11 +21,12 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
 
+from . import webstream
 from .backends import probe_all
-from .config import ClusterConfig
+from .config import Backend, ClusterConfig
 from .errors import DelegateError, Interrupted
 from .ps import ps_report
 from .stats import recent_runs, stats_report
@@ -44,6 +46,7 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
+STREAM_PATH = "/api/stream"
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -52,6 +55,10 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 Query = dict[str, list[str]]
+
+
+class Sampler(Protocol):
+    def sample(self, backends: tuple[Backend, ...]) -> list[dict]: ...
 
 
 class BadRequest(ValueError):
@@ -73,9 +80,11 @@ def _repo(query: Query) -> str | None:
 _LIVE_LOCK = threading.Lock()
 
 
-def live_report(cfg: ClusterConfig) -> dict:
-    """Node health plus `delegate ps`. NVIDIA itself is never contacted: only the local gateway."""
+def live_report(cfg: ClusterConfig, sampler: Sampler) -> dict:
+    """Node health, llama-server slots with live tok/s, and `delegate ps`. NVIDIA itself is never
+    contacted: only the local gateway."""
     probes = probe_all(cfg.backends, cloud_allowed=True, upstream=False)
+    nodes = sampler.sample(cfg.backends)
     with _LIVE_LOCK:
         ps = ps_report(cfg)
     backends = [
@@ -83,14 +92,14 @@ def live_report(cfg: ClusterConfig) -> dict:
          "slots": ps["slots"][p.name]}
         for p in probes.values()
     ]
-    return {"status": "ok", "backends": backends, "runs": ps["runs"]}
+    return {"status": "ok", "backends": backends, "nodes": nodes, "runs": ps["runs"]}
 
 
-def _routes(cfg: ClusterConfig) -> dict[str, Callable[[Query], dict]]:
+def _routes(cfg: ClusterConfig, sampler: Sampler) -> dict[str, Callable[[Query], dict]]:
     return {
         "/api/stats": lambda q: stats_report(_since(q), _repo(q), with_daily=True),
         "/api/runs": lambda q: recent_runs(_since(q), _repo(q), MAX_RUNS),
-        "/api/live": lambda q: live_report(cfg),
+        "/api/live": lambda q: live_report(cfg, sampler),
     }
 
 
@@ -99,8 +108,9 @@ def _allowed_hosts(port: int) -> set[str]:
     return hosts | {HOST, "localhost"} if port == 80 else hosts  # browsers omit the default port
 
 
-def _handler(cfg: ClusterConfig, token: str) -> type[BaseHTTPRequestHandler]:
-    routes = _routes(cfg)
+def _handler(cfg: ClusterConfig, token: str, sampler: Sampler) -> type[BaseHTTPRequestHandler]:
+    routes = _routes(cfg, sampler)
+    streams = threading.BoundedSemaphore(webstream.MAX_STREAMS)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "delegate-ui"
@@ -136,8 +146,10 @@ def _handler(cfg: ClusterConfig, token: str) -> type[BaseHTTPRequestHandler]:
             if url.path in STATIC:
                 name, content_type = STATIC[url.path]
                 self._send(HTTPStatus.OK, (WEB_DIR / name).read_bytes(), content_type)
-            elif url.path in routes and not self._token_ok():
+            elif (url.path in routes or url.path == STREAM_PATH) and not self._token_ok():
                 self._json(HTTPStatus.UNAUTHORIZED, {"status": "error", "error": "нужен token из ссылки delegate ui"})
+            elif url.path == STREAM_PATH:
+                self._stream()
             elif url.path in routes:
                 self._api(routes[url.path], parse_qs(url.query))
             else:
@@ -156,6 +168,26 @@ def _handler(cfg: ClusterConfig, token: str) -> type[BaseHTTPRequestHandler]:
             else:
                 self._json(HTTPStatus.OK, payload)
 
+        def _stream(self) -> None:
+            if not streams.acquire(blocking=False):
+                self._json(HTTPStatus.TOO_MANY_REQUESTS, {"status": "error", "error": "слишком много открытых вкладок"})
+                return
+            try:
+                self.send_response(HTTPStatus.OK)
+                for name, value in {**SECURITY_HEADERS, "Content-Type": "text/event-stream; charset=utf-8"}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                webstream.pump(self._write_flush, lambda: live_report(cfg, sampler), self.server.stopping,
+                               webstream.STREAM_INTERVAL_S)
+            except webstream.CLIENT_GONE:
+                pass  # the tab was closed or reloaded
+            finally:
+                streams.release()
+
+        def _write_flush(self, data: bytes) -> None:
+            self.wfile.write(data)
+            self.wfile.flush()
+
         def _refuse(self) -> None:
             self._json(HTTPStatus.METHOD_NOT_ALLOWED, {"status": "error", "error": "панель только для чтения"})
 
@@ -168,11 +200,30 @@ class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     token: str
 
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        self.stopping = threading.Event()  # ends open event streams; set before bind can fail
+        super().__init__(address, handler)
 
-def build_server(cfg: ClusterConfig, port: int, token: str | None = None) -> DashboardServer:
+    def shutdown(self) -> None:
+        self.stopping.set()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.stopping.set()
+        super().server_close()
+
+
+def _default_sampler() -> Sampler:
+    from .nodes_live import LiveSampler
+
+    return LiveSampler()
+
+
+def build_server(cfg: ClusterConfig, port: int, token: str | None = None,
+                 sampler: Sampler | None = None) -> DashboardServer:
     secret = token or secrets.token_urlsafe(32)
     try:
-        server = DashboardServer((HOST, port), _handler(cfg, secret))
+        server = DashboardServer((HOST, port), _handler(cfg, secret, sampler or _default_sampler()))
     except OSError as exc:
         raise DelegateError(f"порт {port} занят или недоступен: {exc}") from exc
     server.token = secret

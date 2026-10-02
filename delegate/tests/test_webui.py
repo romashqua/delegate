@@ -14,10 +14,20 @@ from localai.state import RunRequest, RunState, Target, save_state
 TOKEN = "t" * 43
 
 
+class FakeSampler:
+    def __init__(self):
+        self.calls = 0
+
+    def sample(self, backends):
+        self.calls += 1
+        return [{"backend": b.name, "ok": True, "error": None, "busy": 0, "tok_s": 1.5, "slots": []} for b in backends]
+
+
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, monkeypatch):
+    monkeypatch.setattr(webui.webstream, "STREAM_INTERVAL_S", 0.05)
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1", "127.0.0.1:2"))
-    httpd = webui.build_server(cfg, 0, token=TOKEN)
+    httpd = webui.build_server(cfg, 0, token=TOKEN, sampler=FakeSampler())
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield httpd
@@ -129,7 +139,7 @@ def test_busy_port_is_a_delegate_error(server, tmp_path):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
 
     with pytest.raises(webui.DelegateError, match="порт"):
-        webui.build_server(cfg, server.server_address[1])
+        webui.build_server(cfg, server.server_address[1], sampler=FakeSampler())
 
 
 def test_internal_error_is_json_500_and_server_keeps_serving(server, monkeypatch):
@@ -192,7 +202,7 @@ def test_own_page_and_typed_url_are_allowed(server, site):
 
 def test_build_server_generates_a_random_token_when_none_given(tmp_path):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
-    first, second = webui.build_server(cfg, 0), webui.build_server(cfg, 0)
+    first, second = webui.build_server(cfg, 0, sampler=FakeSampler()), webui.build_server(cfg, 0, sampler=FakeSampler())
     try:
         assert len(first.token) >= 40 and first.token != second.token
     finally:
@@ -202,7 +212,7 @@ def test_build_server_generates_a_random_token_when_none_given(tmp_path):
 
 def test_bare_host_is_accepted_only_on_port_80(tmp_path, server):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
-    handler = webui._handler(cfg, TOKEN)
+    handler = webui._handler(cfg, TOKEN, FakeSampler())
 
     assert webui._allowed_hosts(80) == {"127.0.0.1:80", "localhost:80", "127.0.0.1", "localhost"}
     assert "127.0.0.1" not in webui._allowed_hosts(8765)
@@ -228,3 +238,76 @@ def test_live_reports_are_serialised(server, monkeypatch):
         thread.join()
 
     assert overlaps == [0, 0, 0]
+
+
+def _open_stream(server, token=TOKEN):
+    port = server.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Host": f"127.0.0.1:{port}"}
+    if token is not None:
+        headers["X-Delegate-Token"] = token
+    conn.request("GET", "/api/stream", headers=headers)
+    return conn, conn.getresponse()
+
+
+def _read_events(response, count):
+    events = []
+    while len(events) < count:
+        frame = b""
+        while not frame.endswith(b"\n\n"):
+            frame += response.fp.readline()
+        lines = dict(line.split(": ", 1) for line in frame.decode().splitlines() if ": " in line)
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_live_includes_node_samples(server):
+    _, body = _get(server, "/api/live")
+
+    assert [n["backend"] for n in json.loads(body)["nodes"]] == ["mac", "lenovo"]
+
+
+def test_stream_pushes_live_snapshots_and_a_changed_event(server):
+    conn, response = _open_stream(server)
+    try:
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "text/event-stream; charset=utf-8"
+        first = _read_events(response, 2)
+        _save_run()
+        later = _read_events(response, 4)
+    finally:
+        conn.close()
+
+    assert [name for name, _ in first] == ["live", "live"]
+    assert first[0][1]["nodes"][0]["tok_s"] == 1.5 and "runs" in first[0][1]
+    assert "changed" in [name for name, _ in later]
+
+
+def test_stream_requires_the_token(server):
+    conn, response = _open_stream(server, token="wrong")
+    conn.close()
+
+    assert response.status == 401
+
+
+def test_stream_count_is_capped(server, monkeypatch):
+    opened = [_open_stream(server) for _ in range(webui.webstream.MAX_STREAMS)]
+    try:
+        for _, response in opened:
+            _read_events(response, 1)
+        extra_conn, extra = _open_stream(server)
+        extra_conn.close()
+    finally:
+        for conn, _ in opened:
+            conn.close()
+
+    assert extra.status == 429
+
+
+def test_stream_slot_is_released_when_the_client_leaves(server):
+    for _ in range(webui.webstream.MAX_STREAMS + 2):
+        conn, response = _open_stream(server)
+        assert response.status == 200
+        _read_events(response, 1)
+        conn.close()
+        time.sleep(0.15)  # the server notices the closed socket on its next write
