@@ -4,23 +4,27 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 
 from . import gitops
 from .ask import run_ask
-from .auto import MAX_PARALLEL, run_auto
+from .auto import MAX_PARALLEL, resume_auto, run_auto
+from .autopilot import autopilot
 from .backends import probe_all
 from .claude_cli import find_claude
 from .config import ClusterConfig, load_config
 from .errors import DelegateError
+from .goals import MAX_BUDGET, GoalStore
 from .housekeeping import clean_done, clean_run, merge_run
 from .outcome import OK_STATUSES
 from .pipeline import answer_run, start_run
+from .paths import goals_dir
 from .ps import occupancy, ps_report
 from .report import build_auto_report, build_report
 from .sandbox import sandbox_kind
 from .scope_rules import build_scope
-from .state import RunRequest
+from .state import RUN_ID, RunRequest
 from .stats import stats_report
 from .webui import serve
 
@@ -99,8 +103,21 @@ def cmd_auto(args: argparse.Namespace) -> Result:
     cfg, repo = _config(args), gitops.repo_root(Path.cwd())
     if not 1 <= args.max_parallel <= MAX_PARALLEL:
         raise DelegateError(f"--max-parallel: от 1 до {MAX_PARALLEL}")
+    if not 1 <= args.budget <= MAX_BUDGET:
+        raise DelegateError(f"--budget: от 1 до {MAX_BUDGET} вызовов Claude")
     goal = _read_text(args.goal, "--goal")
-    state = run_auto(cfg, repo, goal, _test_cmd(args.test), args.max_parallel, _timeout(args.timeout), dict(os.environ))
+    state = run_auto(cfg, repo, goal, _test_cmd(args.test), args.max_parallel, _timeout(args.timeout), dict(os.environ),
+                     budget=args.budget)
+    report = build_auto_report(state)
+    return report, _exit_for(report["status"])
+
+
+def cmd_resume(args: argparse.Namespace) -> Result:
+    if not args.auto_id.startswith("auto-") or not RUN_ID.fullmatch(args.auto_id):
+        raise DelegateError("ожидался id автономного запуска вида auto-YYYYMMDD-HHMMSS-xxxxxx")
+    if not 1 <= args.max_parallel <= MAX_PARALLEL:
+        raise DelegateError(f"--max-parallel: от 1 до {MAX_PARALLEL}")
+    state = resume_auto(_config(args), args.auto_id, args.max_parallel, _timeout(args.timeout), dict(os.environ))
     report = build_auto_report(state)
     return report, _exit_for(report["status"])
 
@@ -167,3 +184,22 @@ def cmd_ui(args: argparse.Namespace) -> Result:
     if not 1 <= args.port <= 65535:
         raise DelegateError("--port: от 1 до 65535")
     return serve(_config(args), args.port, open_browser=not args.no_open), EXIT_OK
+
+
+def cmd_queue_add(args: argparse.Namespace) -> Result:
+    repo = gitops.repo_root(Path.cwd())
+    goal = GoalStore(goals_dir()).add(repo, _read_text(args.goal, "--goal"), _test_cmd(args.test), args.budget)
+    return {"status": "ok", "goal": asdict(goal)}, EXIT_OK
+
+
+def cmd_queue_ls(args: argparse.Namespace) -> Result:
+    return {"status": "ok", "goals": [asdict(goal) for goal in GoalStore(goals_dir()).list()]}, EXIT_OK
+
+
+def cmd_queue_rm(args: argparse.Namespace) -> Result:
+    return {"status": "ok", "goal": asdict(GoalStore(goals_dir()).cancel(args.goal_id))}, EXIT_OK
+
+
+def cmd_autopilot(args: argparse.Namespace) -> Result:
+    goals = autopilot(_config(args), GoalStore(goals_dir()), dict(os.environ), once=args.once)
+    return {"status": "ok", "goals": [asdict(goal) for goal in goals]}, EXIT_OK

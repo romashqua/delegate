@@ -11,12 +11,14 @@ import threading
 import traceback
 
 from . import commands, procs, webui
+from .budget import DEFAULT_BUDGET
 from .config import DEFAULT_ENV_FILE
 from .errors import DelegateError, Interrupted
 from .paths import state_root
 from .procs import append_private
 
 WORKERS = ("auto", "mac", "lenovo", "nvidia")
+DEFAULT_TIMEOUT_S = 3600  # a local model can think 10-20 min before its first edit
 EXIT_INTERRUPTED = 130
 
 
@@ -38,7 +40,7 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
     run.add_argument("--questions", choices=("session", "claude"), default="session")
     run.add_argument("--arbiter", choices=("session", "claude"), default="session")
     run.add_argument("--scout", choices=("auto", "on", "off"), default="auto", help="auto: только для --size big")
-    run.add_argument("--timeout", type=int, default=1800, help="секунд на один шаг")
+    run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S, help="секунд на один шаг")
     run.set_defaults(handler=commands.cmd_run)
 
 
@@ -61,8 +63,27 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     auto.add_argument("--goal", required=True)
     auto.add_argument("--test")
     auto.add_argument("--max-parallel", type=int, default=4)
-    auto.add_argument("--timeout", type=int, default=1800)
+    auto.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
+    auto.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="вызовов Claude на цель (1-100)")
     auto.set_defaults(handler=commands.cmd_auto)
+    resume = sub.add_parser("resume", help="продолжить прерванный автономный запуск")
+    resume.add_argument("auto_id")
+    resume.add_argument("--max-parallel", type=int, default=4)
+    resume.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
+    resume.set_defaults(handler=commands.cmd_resume)
+    queue = sub.add_parser("queue", help="очередь целей автопилота").add_subparsers(dest="queue_cmd", required=True)
+    add = queue.add_parser("add", help="поставить цель (репозиторий — текущий)")
+    add.add_argument("--goal", required=True, help="файл с формулировкой цели")
+    add.add_argument("--test")
+    add.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="вызовов Claude на цель (1-100)")
+    add.set_defaults(handler=commands.cmd_queue_add)
+    queue.add_parser("ls", help="все цели").set_defaults(handler=commands.cmd_queue_ls)
+    rm = queue.add_parser("rm", help="снять цель из очереди")
+    rm.add_argument("goal_id")
+    rm.set_defaults(handler=commands.cmd_queue_rm)
+    pilot = sub.add_parser("autopilot", help="выполнять цели из очереди без человека")
+    pilot.add_argument("--once", action="store_true", help="разобрать очередь и выйти")
+    pilot.set_defaults(handler=commands.cmd_autopilot)
     merge = sub.add_parser("merge", help="влить ветку запуска в текущую ветку")
     merge.add_argument("run_id")
     merge.add_argument("--squash", action="store_true")

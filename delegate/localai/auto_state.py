@@ -20,6 +20,7 @@ class AutoTask:
     run_id: str | None
     merged: bool
     note: str | None
+    escalated: str | None = None  # run_id of the Claude takeover after a failed cluster run
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,8 @@ class AutoState:
     ended_at: float | None
     error: str | None = None
     merged: str | None = None  # commit created by `delegate merge`
+    budget: int = 0  # Claude calls allowed (0: runs from before the budget existed)
+    claude_calls: int = 0
 
 
 def save_auto(state: AutoState) -> None:

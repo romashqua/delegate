@@ -23,8 +23,8 @@ from .state import RunRequest, RunState, Target, run_dir, save_state
 class RunContext:
     backends: tuple[Backend, ...]
     claude_bin: str
-    worker: Backend
-    worker_key: str
+    worker: Backend | None  # None: Claude itself writes the code (takeover.py)
+    worker_key: str | None
     reviewer: Backend | None
     reviewer_key: str | None
     env: Mapping[str, str]
@@ -100,4 +100,15 @@ def open_context(cfg: ClusterConfig, state: RunState, env: Mapping[str, str]) ->
         cfg.backends, find_claude(cfg.claude_bin), worker, load_key(worker.key_file), reviewer,
         load_key(reviewer.key_file) if reviewer else None, dict(env), scope, run_dir(state.run_id),
         config_dir, settings, git_dir,
+    )
+
+
+def claude_context(cfg: ClusterConfig, state: RunState, settings: Path, env: Mapping[str, str]) -> RunContext:
+    """A run without a cluster worker or reviewer: scope checks, commits and tests still apply."""
+    scope = Scope(state.request.scope, state.request.read, state.request.artifacts)
+    tmp_dir(state.run_id).mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = run_dir(state.run_id)
+    return RunContext(
+        cfg.backends, find_claude(cfg.claude_bin), None, None, None, None, dict(env), scope, folder, folder,
+        settings, gitops.common_dir(Path(state.request.repo)),
     )

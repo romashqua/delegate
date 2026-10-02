@@ -24,6 +24,8 @@ MAX_DIFF_CHARS = 60_000
 
 
 def call_worker(ctx: RunContext, state: RunState, prompt: str, label: str) -> ClaudeReply:
+    if ctx.worker is None or ctx.worker_key is None:
+        raise DelegateError(f"у запуска {state.run_id} нет исполнителя на кластере")
     request = state.request
     system = worker_system(request.scope, request.read, request.test)
     argv = worker_argv(ctx.claude_bin, ctx.settings, system, resume=state.session_id)

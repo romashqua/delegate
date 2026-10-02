@@ -12,6 +12,10 @@ def runs_dir() -> Path:
     return state_root() / "runs"
 
 
+def goals_dir() -> Path:
+    return state_root() / "goals"
+
+
 def worktrees_dir() -> Path:
     return state_root() / "worktrees"
 

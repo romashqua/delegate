@@ -87,6 +87,13 @@ def architect_settings(cwd: Path, edit_scope: Scope | None) -> dict:
     return _base(_permissions(READ_RULES + edits, []))
 
 
+
+def takeover_settings(cwd: Path, scope: Scope) -> dict:
+    """Claude writing a task itself: Edit rules also govern Write; context files stay read-only."""
+    base = _real(cwd)
+    deny = [f"Edit(/{base}/{path})" for path in scope.read]
+    return _base(_permissions(READ_RULES + edit_rules(cwd, scope), deny))
+
 def write_settings(path: Path, settings: dict) -> Path:
     """Atomic, so a concurrent `claude` never reads a half-written file."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")

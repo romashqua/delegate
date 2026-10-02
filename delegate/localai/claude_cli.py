@@ -34,6 +34,7 @@ from .procs import CommandResult, allowlisted_env, run_process
 WORKER_TOOLS = "Read,Edit,Write,Glob,Grep,Bash"
 READ_TOOLS = "Read,Glob,Grep"
 ARBITER_TOOLS = "Read,Edit,Glob,Grep"
+TAKEOVER_TOOLS = "Read,Edit,Write,Glob,Grep"  # creates files, never runs commands
 ARCHITECT_MODEL = "opus"
 ARCHITECT_EFFORT = "max"
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

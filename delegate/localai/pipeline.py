@@ -25,7 +25,7 @@ from .state import RunRequest, RunState, load_state, new_run_id, run_dir, run_lo
 from .workspace import assign_roles, create_run, open_context, stub_state
 
 
-def _guarded(run_id: str, work: Callable[[], RunState]) -> RunState:
+def guarded(run_id: str, work: Callable[[], RunState]) -> RunState:
     """DelegateError ends the run as error; anything else (Ctrl-C, SIGTERM, a bug) is recorded as error
     and re-raised, so no state is ever left 'running' by a dead process."""
     try:
@@ -77,7 +77,7 @@ def _work(cfg: ClusterConfig, state: RunState, probes: Mapping[str, Probe], clou
     return conclude(ctx, state, status, error)
 
 
-def _create(run_id: str, request: RunRequest, scope: Scope, notes: tuple[str, ...], base: str | None,
+def create_safely(run_id: str, request: RunRequest, scope: Scope, notes: tuple[str, ...], base: str | None,
             copy_read: bool) -> RunState:
     """A failure half-way (worktree made, state not saved yet) is rolled back instead of leaking."""
     try:
@@ -99,8 +99,8 @@ def start_run(cfg: ClusterConfig, request: RunRequest, scope: Scope, env: Mappin
             stub = stub_state(run_id, request, notes, "cluster_down")
             save_state(stub)
             return stub
-        state = _create(run_id, request, scope, notes, base, copy_read)
-        return _guarded(run_id, lambda: _work(cfg, state, probes, cloud_on, candidates, env))
+        state = create_safely(run_id, request, scope, notes, base, copy_read)
+        return guarded(run_id, lambda: _work(cfg, state, probes, cloud_on, candidates, env))
 
 
 def _pending(cfg: ClusterConfig, run_id: str) -> RunState:
@@ -129,6 +129,6 @@ def answer_run(cfg: ClusterConfig, run_id: str, answer: str, env: Mapping[str, s
         ticket = Ticket(run_id, state.request.repo, "worker", (backend,), os.getpid(), time.time(), "worker")
         try:
             with hold_slot(capacity(cfg.backends, "worker"), (backend,), "worker", ticket):
-                return _guarded(run_id, lambda: _resume(cfg, state, answer, env))
+                return guarded(run_id, lambda: _resume(cfg, state, answer, env))
         except SlotTimeout as exc:
             raise DelegateError(f"исполнитель {backend} занят: {exc}; повтори delegate answer позже") from exc

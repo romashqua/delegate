@@ -56,6 +56,11 @@ def append_private(path: Path, line: str) -> None:
         os.close(fd)
 
 
+def stopping() -> bool:
+    """True once a signal asked delegate to stop: start nothing new."""
+    return _STOPPING.is_set()
+
+
 def stop_all() -> None:
     """Called from the signal handler: no new children, kill the running ones in every thread."""
     _STOPPING.set()
