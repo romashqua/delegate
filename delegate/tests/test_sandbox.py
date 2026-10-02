@@ -259,3 +259,23 @@ def test_local_ports_lists_only_this_machine():
                 Backend("lenovo", "http://localhost:8081", "l", Path("/k"), False, "/health")]
 
     assert local_ports(backends) == (4000, 8081)
+
+
+@darwin_only
+def test_tests_can_cd_into_subdirectories_of_a_worktree_under_home(tmp_path):
+    """Regression: `cd delegate && pytest` failed with 'Not a directory' because the shell could not
+    stat the denied ancestors ($HOME, .local, ..., worktrees) of the run worktree."""
+    from localai.paths import tmp_dir, worktrees_dir
+
+    wt, git_dir = worktrees_dir() / "20261002-120000-abcdef", tmp_path / "maingit"
+    (wt / "pkg").mkdir(parents=True)
+    git_dir.mkdir()
+    (wt / ".git").write_text("gitdir: x\n")
+    (worktrees_dir() / "20261002-120000-bbbbbb").mkdir()
+    spec = SandboxSpec(wt, git_dir, tmp_dir("20261002-120000-abcdef"), tmp_path)
+
+    entered = run_tests("cd pkg && pwd", spec, 30, tmp_path / "logs" / "cd.log")
+    listing = run_tests(f"ls {Path.home()} || ls {worktrees_dir()}", spec, 30, tmp_path / "logs" / "ls.log")
+
+    assert entered.passed is True, entered.tail
+    assert listing.passed is False, listing.tail  # ancestors are stat-able, not listable

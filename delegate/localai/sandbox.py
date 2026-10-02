@@ -74,6 +74,13 @@ def _subpaths(paths: tuple[Path, ...]) -> str:
     return " ".join(f"(subpath {_quote(_real(p))})" for p in paths)
 
 
+def _ancestors(box: SandboxSpec) -> str:
+    """stat() of the denied directories above WT and TMP (not their listings): without it the shell
+    cannot resolve a path inside the worktree and `cd sub && ...` fails with 'Not a directory'."""
+    dirs = sorted({parent for path in (box.wt, box.tmp) for parent in _real(path).parents})
+    return " ".join(f"(literal {_quote(d)})" for d in dirs)
+
+
 def seatbelt_profile(box: SandboxSpec, other_worktrees: Path | None = None) -> str:
     ports = "".join(f'(deny network-outbound (remote ip "localhost:{port}"))\n' for port in box.deny_ports)
     reads = (
@@ -83,6 +90,7 @@ def seatbelt_profile(box: SandboxSpec, other_worktrees: Path | None = None) -> s
     )
     if other_worktrees is not None:  # sibling run worktrees are other tasks' code
         reads += f"(deny file-read* (subpath {_quote(other_worktrees)}))\n"
+    reads += f"(allow file-read-metadata {_ancestors(box)})\n"
     return PROFILE_HEAD + ports + reads + '(allow file-read* (subpath (param "WT")) (subpath (param "TMP")))\n'
 
 
