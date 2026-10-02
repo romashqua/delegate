@@ -1,0 +1,149 @@
+"""Every model-facing text in one place. Prompts reach `claude -p` through stdin and always start
+with a header line, so a specification beginning with "/" or "!" is never read as a command."""
+from __future__ import annotations
+
+from .state import Round
+
+ASK_MARKER = "ASK_ARCHITECT:"
+
+
+def _bullets(items: tuple[str, ...]) -> str:
+    return "\n".join(f"- {item}" for item in items) or "- (none)"
+
+
+def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None) -> str:
+    tests = f"Run the acceptance tests with `{test}` and fix failures before you finish." if test else (
+        "There is no test command; check your work by reading the code.")
+    return (
+        "You are a worker on a delegated coding task inside a disposable git worktree.\n"
+        "- Implement exactly the specification, nothing more.\n"
+        f"- Create or change files only inside this scope:\n{_bullets(scope)}\n"
+        f"- Never change these read-only context files:\n{_bullets(read)}\n"
+        "- Do not commit, do not create branches, do not touch .git, .claude, .env* or CI configs.\n"
+        f"- {tests}\n"
+        "- If you are blocked by ambiguity or by a decision outside the spec (architecture, API choice, "
+        f"security), stop and end your answer with one line `{ASK_MARKER} <question>` instead of guessing.\n"
+        "- Finish with a short summary of what you changed."
+    )
+
+
+def worker_task(run_id: str, spec: str, brief: str = "") -> str:
+    header = f"Delegated task from the architect (local-ai run {run_id}). The specification follows.\n\n"
+    if not brief:
+        return f"{header}{spec}\n"
+    return (f"{header}## Context brief from a scout (cheap model; verify before relying on it)\n{brief}\n\n"
+            f"## Specification\n{spec}\n")
+
+
+SCOUT_SYSTEM = (
+    "You are a scout for a coding task. Explore the repository read-only and write a context brief for "
+    "the model that will do the task, at most 1500 words: relevant files with line ranges, existing APIs "
+    "and helpers to reuse (with signatures), conventions (naming, errors, test style), where the tests "
+    "live and how they run, pitfalls. Facts with file:line only. Do not write the solution."
+)
+
+
+def scout_task(task: str, scope: tuple[str, ...], read: tuple[str, ...]) -> str:
+    return (
+        "Scout request (local-ai). Prepare a context brief for this task.\n\n"
+        f"## Task\n{task}\n\n## Files that may change\n{_bullets(scope)}\n\n## Context files\n{_bullets(read)}\n"
+    )
+
+
+def worker_answer(answer: str) -> str:
+    return f"Answer from the architect to your question:\n\n{answer}\n\nContinue the task under the same rules."
+
+
+def _outcome(passed: bool | None, tail: str) -> str:
+    if passed is None:
+        return "not run"
+    return "passed" if passed else f"failed:\n```\n{tail}\n```"
+
+
+def tests_summary(round_: Round) -> str:
+    return _outcome(round_.tests_passed, round_.test_tail)
+
+
+def worker_feedback(round_: Round) -> str:
+    issues = round_.review.issues if round_.review and round_.review.verdict == "fix" else ()
+    return (
+        f"Pipeline feedback after attempt {round_.index + 1} (your changes are committed already).\n"
+        f"Tests: {tests_summary(round_)}\n\nReviewer issues:\n{_bullets(issues)}\n\n"
+        "Fix these problems now. Keep what already works and stay inside the scope."
+    )
+
+
+ARCHITECT_ANSWER_SYSTEM = (
+    "You are the architect of a delegated coding task. A worker asks you a question. Answer decisively "
+    "in at most 150 words: give the decision, not a survey of options. If the spec does not cover it, "
+    "choose what fits the existing codebase. You may read files to check facts."
+)
+
+
+def architect_answer(spec: str, question: str) -> str:
+    return (
+        "Question from a worker (local-ai). Answer it.\n\n"
+        f"## Specification given to the worker\n{spec}\n\n## Question\n{question}\n"
+    )
+
+
+ARBITER_SYSTEM = (
+    "You are the arbiter of a delegated coding task. A cheaper model implemented the spec in this worktree "
+    "and another model reviewed it. Fix substantive problems by editing files inside the allowed scope only; "
+    "the pipeline re-runs scope checks and tests after you. You cannot run commands. End your answer with "
+    "exactly one line: `VERDICT: approve` (good as is), `VERDICT: fixed` (you fixed it) or "
+    "`VERDICT: reject` (needs a human), followed by ' - ' and one sentence why."
+)
+
+
+def arbiter_task(spec: str, scope: tuple[str, ...], diff: str, tests: str, issues: tuple[str, ...]) -> str:
+    return (
+        "Arbitrate this delegated task (local-ai).\n\n"
+        f"## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n"
+        f"## Tests\n{tests}\n\n## Reviewer issues\n{_bullets(issues)}\n\n"
+        f"## Diff against the base\n```diff\n{diff}\n```\n"
+    )
+
+
+ASK_SYSTEM = (
+    "You answer questions about this codebase for an architect who will not read the code himself. "
+    "Answer concisely, at most 300 words, with file:line references for every claim. You only read files."
+)
+
+
+def ask_task(question: str) -> str:
+    return f"Codebase question from the architect (local-ai ask).\n\n{question}\n"
+
+
+PLAN_SYSTEM = (
+    "You are the architect. Split the goal into small delegated coding tasks for cheaper worker models. "
+    "Read the code as needed, but answer with one JSON object only."
+)
+
+
+def plan_task(goal: str, test: str | None, max_tasks: int, brief: str = "") -> str:
+    tests = f"The full test command is `{test}`." if test else "There is no global test command."
+    context = f"## Context brief from a local scout (verify spot-wise, do not re-explore)\n{brief}\n\n" if brief else ""
+    return (
+        "Plan the goal below as delegated tasks (local-ai auto).\n\n"
+        f"## Goal\n{goal}\n\n{context}{tests}\n\n"
+        "Reply with JSON only: {\"tasks\": [{\"id\": \"kebab-id\", \"title\": \"...\", \"spec\": \"full spec "
+        "with interfaces, behaviour, edge cases, acceptance\", \"scope\": [\"files or dirs/ the task may change\"], "
+        "\"read\": [\"existing files for context\"], \"test\": \"shell command or null\", \"size\": \"big|small\", "
+        f"\"depends_on\": [\"ids\"]}}]}}. At most {max_tasks} tasks. Tasks without a dependency between them "
+        "must have disjoint scopes. Paths are relative to the repository root and must not use globs."
+    )
+
+
+FINAL_REVIEW_SYSTEM = (
+    "You are the architect doing the final review of work merged by cheaper models. Check architecture, "
+    "security and edge cases against the goal. End with exactly one line `VERDICT: approve` or "
+    "`VERDICT: reject`, followed by ' - ' and one sentence why."
+)
+
+
+def final_review_task(goal: str, diff: str, tests: str) -> str:
+    return (
+        "Final review of an autonomous local-ai run.\n\n"
+        f"## Goal\n{goal}\n\n## Full test run\n{tests}\n\n## Integrated diff\n```diff\n{diff}\n```\n"
+    )

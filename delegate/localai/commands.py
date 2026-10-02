@@ -1,0 +1,162 @@
+"""Command handlers: validate arguments, call the domain modules, return (JSON payload, exit code)."""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+from pathlib import Path
+
+from . import gitops
+from .ask import run_ask
+from .auto import MAX_PARALLEL, run_auto
+from .backends import probe_all
+from .claude_cli import find_claude
+from .config import ClusterConfig, load_config
+from .errors import DelegateError
+from .housekeeping import clean_done, clean_run, merge_run
+from .outcome import OK_STATUSES
+from .pipeline import answer_run, start_run
+from .ps import occupancy, ps_report
+from .report import build_auto_report, build_report
+from .sandbox import sandbox_kind
+from .scope_rules import build_scope
+from .state import RunRequest
+from .stats import stats_report
+
+EXIT_OK, EXIT_ACT, EXIT_INPUT = 0, 1, 2
+MAX_TEXT_BYTES = 200_000
+MAX_TEST_CHARS = 2000
+MAX_ANSWER_CHARS = 10_000
+MAX_TIMEOUT_S = 4 * 3600
+
+Result = tuple[dict, int]
+
+
+def _config(args: argparse.Namespace) -> ClusterConfig:
+    return load_config(Path(args.env_file))
+
+
+def _read_text(path: str, flag: str) -> str:
+    file = Path(path)
+    try:
+        if not file.is_file() or file.stat().st_size > MAX_TEXT_BYTES:
+            raise DelegateError(f"{flag} {path}: нет файла или он больше {MAX_TEXT_BYTES} байт")
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DelegateError(f"{flag} {path}: не читается ({exc})") from exc
+    if not text.strip():
+        raise DelegateError(f"{flag} {path}: файл пуст")
+    return text
+
+
+def _test_cmd(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    if not raw.strip() or len(raw) > MAX_TEST_CHARS or raw.lstrip().startswith("-") or "\0" in raw:
+        raise DelegateError("--test: пустая, слишком длинная или начинается с '-'")
+    return raw
+
+
+def _timeout(value: int) -> int:
+    if not 1 <= value <= MAX_TIMEOUT_S:
+        raise DelegateError(f"--timeout: от 1 до {MAX_TIMEOUT_S} секунд")
+    return value
+
+
+def _exit_for(status: str) -> int:
+    return EXIT_OK if status in OK_STATUSES else EXIT_ACT
+
+
+def cmd_run(args: argparse.Namespace) -> Result:
+    cfg, cwd = _config(args), Path.cwd()
+    repo = gitops.repo_root(cwd)
+    spec = _read_text(args.spec, "--spec")
+    scope = build_scope(repo, cwd, args.scope, args.read, gitops.repo_artifacts(repo))
+    request = RunRequest(
+        str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
+        args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
+    )
+    report = build_report(start_run(cfg, request, scope, dict(os.environ)))
+    return report, _exit_for(report["status"])
+
+
+def cmd_answer(args: argparse.Namespace) -> Result:
+    text = args.text.strip()
+    if not text or len(text) > MAX_ANSWER_CHARS:
+        raise DelegateError(f"ответ пустой или длиннее {MAX_ANSWER_CHARS} символов")
+    report = build_report(answer_run(_config(args), args.run_id, text, dict(os.environ)))
+    return report, _exit_for(report["status"])
+
+
+def cmd_ask(args: argparse.Namespace) -> Result:
+    repo = gitops.repo_root(Path.cwd())
+    report = run_ask(_config(args), repo, args.question, args.backend, _timeout(args.timeout), dict(os.environ))
+    return report, EXIT_OK if report["status"] == "ok" else EXIT_ACT
+
+
+def cmd_auto(args: argparse.Namespace) -> Result:
+    cfg, repo = _config(args), gitops.repo_root(Path.cwd())
+    if not 1 <= args.max_parallel <= MAX_PARALLEL:
+        raise DelegateError(f"--max-parallel: от 1 до {MAX_PARALLEL}")
+    goal = _read_text(args.goal, "--goal")
+    state = run_auto(cfg, repo, goal, _test_cmd(args.test), args.max_parallel, _timeout(args.timeout), dict(os.environ))
+    report = build_auto_report(state)
+    return report, _exit_for(report["status"])
+
+
+def cmd_status(args: argparse.Namespace) -> Result:
+    cfg = _config(args)
+    try:
+        repo = gitops.repo_root(Path.cwd())
+    except DelegateError:
+        repo = None
+    cloud_on = gitops.cloud_enabled(repo) if repo else False
+    # The local gateway is always shown; NVIDIA itself is contacted only from a cloud-on repo.
+    probes = probe_all(cfg.backends, cloud_allowed=True, upstream=cloud_on)
+    slots = occupancy(cfg).summary(cfg.backends)
+    backends = [
+        {"name": p.name, "healthy": p.healthy, "allowed": cloud_on or not p.cloud, "model": p.model, "cloud": p.cloud,
+         "detail": p.detail, "slots": slots[p.name],
+         "busy": slots[p.name]["worker"]["busy"] >= slots[p.name]["worker"]["total"]}
+        for p in probes.values()
+    ]
+    try:
+        claude = find_claude(cfg.claude_bin)
+    except DelegateError:
+        claude = None
+    usable = any(b["healthy"] and b["allowed"] for b in backends)
+    tools = {"claude": claude, "git": shutil.which("git"), "sandbox": sandbox_kind()}
+    report = {"status": "ok" if usable else "cluster_down", "repo": str(repo) if repo else None, "cloud": cloud_on,
+              "backends": backends, "tools": tools}
+    return report, EXIT_OK if usable else EXIT_ACT
+
+
+def cmd_cloud(args: argparse.Namespace) -> Result:
+    repo = gitops.repo_root(Path.cwd())
+    if args.action in ("on", "off"):
+        gitops.set_cloud(repo, args.action == "on")
+    return {"status": "ok", "repo": str(repo), "cloud": gitops.cloud_enabled(repo)}, EXIT_OK
+
+
+def cmd_merge(args: argparse.Namespace) -> Result:
+    report = merge_run(args.run_id, args.squash)
+    return report, EXIT_OK if report["status"] == "ok" else EXIT_ACT
+
+
+def cmd_clean(args: argparse.Namespace) -> Result:
+    if bool(args.run_id) == bool(args.done):
+        raise DelegateError("укажи RUN_ID или --done")
+    if args.done:
+        return clean_done(gitops.repo_root(Path.cwd())), EXIT_OK
+    return clean_run(args.run_id), EXIT_OK
+
+
+def cmd_ps(args: argparse.Namespace) -> Result:
+    return ps_report(_config(args)), EXIT_OK
+
+
+def cmd_stats(args: argparse.Namespace) -> Result:
+    if args.since < 1:
+        raise DelegateError("--since: не меньше 1 дня")
+    repo = str(gitops.repo_root(Path(args.repo))) if args.repo else None
+    return stats_report(args.since, repo), EXIT_OK

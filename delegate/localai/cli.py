@@ -1,0 +1,126 @@
+"""CLI: every outcome, including failures, is one JSON object on stdout (never a traceback).
+
+Exit codes: 0 ok/unverified, 1 the architect must act (any other status), 2 input/config errors.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import threading
+import traceback
+
+from . import commands, procs
+from .config import DEFAULT_ENV_FILE
+from .errors import DelegateError
+from .paths import state_root
+from .procs import append_private
+
+WORKERS = ("auto", "mac", "lenovo", "nvidia")
+EXIT_INTERRUPTED = 130
+
+
+class Interrupted(Exception):
+    """SIGTERM: unwind so that `finally` blocks kill children and release slots."""
+
+
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # argparse would print usage and exit 2 without JSON
+        raise DelegateError(f"аргументы: {message}")
+
+
+def _add_run(sub: argparse._SubParsersAction) -> None:
+    run = sub.add_parser("run", help="выполнить задачу в отдельном worktree")
+    run.add_argument("--spec", required=True, help="файл спецификации")
+    run.add_argument("--scope", nargs="+", required=True, help="файлы и каталоги, которые можно менять")
+    run.add_argument("--read", nargs="*", default=[], help="файлы-контекст (только чтение)")
+    run.add_argument("--test", help="команда приёмочных тестов (выполняется в песочнице)")
+    run.add_argument("--size", choices=("big", "small"), default="small")
+    run.add_argument("--worker", choices=WORKERS, default="auto")
+    run.add_argument("--reviewer", choices=(*WORKERS, "none"), default="auto")
+    run.add_argument("--fix-rounds", type=int, choices=range(4), default=1)
+    run.add_argument("--questions", choices=("session", "claude"), default="session")
+    run.add_argument("--arbiter", choices=("session", "claude"), default="session")
+    run.add_argument("--scout", choices=("auto", "on", "off"), default="auto", help="auto: только для --size big")
+    run.add_argument("--timeout", type=int, default=1800, help="секунд на один шаг")
+    run.set_defaults(handler=commands.cmd_run)
+
+
+def _add_others(sub: argparse._SubParsersAction) -> None:
+    sub.add_parser("status", help="бэкенды, слоты, облако, инструменты").set_defaults(handler=commands.cmd_status)
+    sub.add_parser("ps", help="активные и ждущие запуски кластера").set_defaults(handler=commands.cmd_ps)
+    cloud = sub.add_parser("cloud", help="облако в текущем репозитории")
+    cloud.add_argument("action", choices=("on", "off", "status"))
+    cloud.set_defaults(handler=commands.cmd_cloud)
+    ask = sub.add_parser("ask", help="вопрос по кодовой базе (только чтение)")
+    ask.add_argument("question")
+    ask.add_argument("--backend", choices=WORKERS, default="auto")
+    ask.add_argument("--timeout", type=int, default=600)
+    ask.set_defaults(handler=commands.cmd_ask)
+    answer = sub.add_parser("answer", help="ответить исполнителю")
+    answer.add_argument("run_id")
+    answer.add_argument("text")
+    answer.set_defaults(handler=commands.cmd_answer)
+    auto = sub.add_parser("auto", help="автономно: план, задачи, слияние, ревью")
+    auto.add_argument("--goal", required=True)
+    auto.add_argument("--test")
+    auto.add_argument("--max-parallel", type=int, default=4)
+    auto.add_argument("--timeout", type=int, default=1800)
+    auto.set_defaults(handler=commands.cmd_auto)
+    merge = sub.add_parser("merge", help="влить ветку запуска в текущую ветку")
+    merge.add_argument("run_id")
+    merge.add_argument("--squash", action="store_true")
+    merge.set_defaults(handler=commands.cmd_merge)
+    clean = sub.add_parser("clean", help="удалить worktree и ветку")
+    clean.add_argument("run_id", nargs="?")
+    clean.add_argument("--done", action="store_true", help="все влитые или пустые запуски этого репозитория")
+    clean.set_defaults(handler=commands.cmd_clean)
+    stats = sub.add_parser("stats", help="статистика по бэкендам")
+    stats.add_argument("--since", type=int, default=30)
+    stats.add_argument("--repo")
+    stats.set_defaults(handler=commands.cmd_stats)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = JsonArgumentParser(prog="delegate", description="Claude проектирует, кластер пишет и ревьюит код.")
+    parser.add_argument("--env-file", default=str(DEFAULT_ENV_FILE), help="путь к cluster.env")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
+    _add_run(sub)
+    _add_others(sub)
+    return parser
+
+
+def _print(payload: dict) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=1), flush=True)
+
+
+def _on_signal(signum: int, frame: object) -> None:
+    procs.stop_all()  # before unwinding: worker threads of `auto` may hold children too
+    raise Interrupted(signal.Signals(signum).name)
+
+
+def _crash(exc: Exception) -> dict:
+    log = state_root() / "crash.log"
+    try:
+        append_private(log, "".join(traceback.format_exception(exc)))
+    except OSError:
+        log = None
+    return {"status": "error", "error": f"внутренняя ошибка {type(exc).__name__}: {exc}", "log": str(log) if log else None}
+
+
+def main(argv: list[str] | None = None) -> int:
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _on_signal)
+        signal.signal(signal.SIGINT, _on_signal)
+    try:
+        args = build_parser().parse_args(argv)
+        payload, code = args.handler(args)
+    except DelegateError as exc:
+        payload, code = {"status": "error", "error": str(exc)}, commands.EXIT_INPUT
+    except (KeyboardInterrupt, Interrupted):
+        procs.stop_all()
+        payload, code = {"status": "error", "error": "прервано сигналом"}, EXIT_INTERRUPTED
+    except Exception as exc:  # last resort: JSON instead of a traceback (HANDOFF MEDIUM 8)
+        payload, code = _crash(exc), commands.EXIT_INPUT
+    _print(payload)
+    return code

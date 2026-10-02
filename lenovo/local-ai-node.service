@@ -1,0 +1,25 @@
+[Unit]
+Description=local-ai: Lenovo node (llama-server, Qwen3.8-Flash-Next by default)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# Другая модель: systemctl --user edit local-ai-node
+#   [Service]
+#   Environment=MODEL_CHOICE=fast      (или laguna; там же CTX, SLOTS, N_CPU_MOE, THREADS)
+Environment=MODEL_CHOICE=flash-next
+# Без обёртки systemd-inhibit --what=sleep --mode=block: у пользовательской службы без сессии
+# (linger) polkit отказывает в inhibit-block-sleep (allow_any=no в systemd 249 и 255,
+# auth_admin_keep в 257), и служба не стартовала бы. Сон надёжнее запрещён lenovo/power.sh:
+# цели sleep/suspend/hibernate замаскированы, а это блокирует и крышку, и root.
+ExecStart=%h/local-ai/lenovo/serve.sh
+Restart=on-failure
+RestartSec=15
+# Выгрузка 47 ГБ весов и KV-кэша занимает время
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

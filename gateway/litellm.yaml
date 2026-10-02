@@ -1,0 +1,41 @@
+# LiteLLM-прокси на рабочем месте: принимает Anthropic /v1/messages от исполнителя (claude -p)
+# и переводит в OpenAI-совместимый API NVIDIA Build (integrate.api.nvidia.com/v1).
+# Запуск: workstation/gateway.sh up (нужен ~/.config/local-ai/nvidia_key).
+#   слушает:      127.0.0.1:4000 (NVIDIA_PROXY в cluster.env), только localhost
+#   master key:   ключ кластера (LOCAL_AI_KEY_FILE), в процесс прокси передаётся через env
+#   ключ NVIDIA:  ~/.config/local-ai/nvidia_key -> NVIDIA_NIM_API_KEY, только в процесс прокси
+# Проверено на litellm 1.103.1: /v1/messages, стриминг и tool_use переводятся в nvidia_nim.
+
+model_list:
+  # Алиас glm (NVIDIA_MODEL в cluster.env). Id модели из каталога NVIDIA:
+  # docs.api.nvidia.com/nim/reference/z-ai-glm-5-3-infer
+  - model_name: glm
+    litellm_params:
+      model: nvidia_nim/z-ai/glm-5.3
+      api_base: https://integrate.api.nvidia.com/v1
+      api_key: os.environ/NVIDIA_NIM_API_KEY
+      rpm: 40
+  # Запасной вариант, если GLM-5.3 уберут из бесплатного каталога или он вернёт ошибку.
+  # z-ai/glm-5.2 снят 2026-08-21 (HTTP 410), проверено 2026-10-02.
+  - model_name: glm-flash
+    litellm_params:
+      model: nvidia_nim/z-ai/glm-5.3-flash
+      api_base: https://integrate.api.nvidia.com/v1
+      api_key: os.environ/NVIDIA_NIM_API_KEY
+      rpm: 40
+
+router_settings:
+  fallbacks:
+    - glm: ["glm-flash"]
+
+litellm_settings:
+  # Claude Code шлёт поля, которых нет в OpenAI API (thinking, metadata, context_management): отбрасываем.
+  drop_params: true
+  # Тексты запросов в логи не пишем.
+  turn_off_message_logging: true
+  # Бесплатный лимит NVIDIA — 40 запросов в минуту: на 429 немного повторяем, дальше решает клиент.
+  num_retries: 2
+  request_timeout: 600
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
