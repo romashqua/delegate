@@ -12,6 +12,7 @@ from .auto_state import AutoState, iter_autos
 from .outcome import OK_STATUSES
 from .paths import ask_log
 from .state import RunState, iter_states, run_is_live
+from .usage import usage_report
 
 QUESTION_SOURCE = {"claude": "claude", "architect": "session", None: "unanswered"}
 TITLE_CHARS = 120
@@ -124,6 +125,7 @@ def _daily(runs: Iterable[RunState]) -> list[dict]:
 def stats_report(since_days: int, repo: str | None, with_daily: bool = False) -> dict:
     """with_daily adds the per-day series for `delegate ui`; the CLI report stays short for Claude."""
     cutoff, runs, autos, skipped = _window(since_days, repo)
+    usage = usage_report(runs, autos)
     report = {
         "status": "ok",
         "since_days": since_days,
@@ -135,6 +137,8 @@ def stats_report(since_days: int, repo: str | None, with_daily: bool = False) ->
         "scouts": _scouts(runs),
         "ask": _asks(_ask_entries(cutoff, repo)),
         "auto": {"runs": len(autos), "statuses": dict(Counter(a.status or a.phase for a in autos))},
+        "tokens": usage["backends"],
+        "economy": usage["economy"],
         "skipped_states": skipped,
     }
     return {**report, "daily": _daily(runs)} if with_daily else report
