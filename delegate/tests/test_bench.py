@@ -9,7 +9,7 @@ import pytest
 
 from conftest import write_cluster_env
 from localai import cli, commands
-from localai.bench import BENCH_TIMEOUT_S, bench_node, bench_prompt, parse_timings, summarize_runs
+from localai.bench import BENCH_TIMEOUT_S, IM_END, IM_START, bench_node, bench_prompt, parse_timings, summarize_runs
 from localai.config import Backend
 from localai.errors import DelegateError
 
@@ -86,8 +86,9 @@ def test_prompt_is_deterministic_qwen_chat_with_the_turns_module():
     prompt = bench_prompt()
 
     assert prompt == bench_prompt()
-    assert prompt.startswith("<|im_start|>user\n")
-    assert prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    assert (IM_START, IM_END) == ("<|im_" + "start|>", "<|im_" + "end|>")
+    assert prompt.startswith(f"{IM_START}user\n")
+    assert prompt.endswith(f"{IM_END}\n{IM_START}assistant\n<think>\n\n</think>\n\n")
     assert "def parse_turns" in prompt
 
 

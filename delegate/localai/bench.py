@@ -10,6 +10,9 @@ from .errors import DelegateError
 
 BENCH_TIMEOUT_S = 900  # one request: the full prefill plus up to 2048 generated tokens on a slow node
 MAX_VALUE = 10**12  # above any real count or speed; bigger JSON numbers are junk and would overflow float math
+# Qwen's chat markers, split in source: a local Qwen worker that reads or writes them literally emits the real
+# special token and its turn ends on the spot (autopilot run auto-20261004-015936-e94d4a lost two rounds to it).
+IM_START, IM_END = "<|im_" + "start|>", "<|im_" + "end|>"
 
 
 def bench_prompt() -> str:
@@ -17,10 +20,10 @@ def bench_prompt() -> str:
     call; thinking is closed in advance, so all of n_predict goes to the answer."""
     source = Path(__file__).with_name("turns.py").read_text(encoding="utf-8")
     return (
-        "<|im_start|>user\n"
+        f"{IM_START}user\n"
         "Write pytest tests for this Python module, localai/turns.py: cover every function and its edge cases.\n\n"
         f"```python\n{source.rstrip()}\n```"
-        "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        f"{IM_END}\n{IM_START}assistant\n<think>\n\n</think>\n\n"
     )
 
 
