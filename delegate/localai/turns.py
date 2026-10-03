@@ -14,7 +14,7 @@ MAX_COUNT = 10**12  # above any real token count or duration; bigger values in a
 TIMING = re.compile(
     r"print_timing: id\s+(\d{1,12}) \| task\s+(\d{1,12}) \|\s+(prompt )?eval time =\s*(\d+(?:\.\d+)?) ms /\s*(\d+) tokens"
 )
-RELEASE = re.compile(r"release: id\s+(\d{1,12}) \| task\s+(\d{1,12}) \| stop processing: n_tokens =\s*(\d+)")
+RELEASE = re.compile(r"release: id\s+(\d{1,12}) \| task\s+(\d{1,12}) \| stop processing: n_tokens =\s*(\d+),")
 Key = tuple[int, int]  # (slot, task)
 
 
@@ -41,7 +41,7 @@ def _counts(*raw: str) -> tuple[float, ...] | None:
 
 def _events(text: str) -> Iterator[tuple[str, Key, tuple[float, ...] | None]]:
     """(kind, (slot, task), numbers) per timing or release line; numbers are (ms, tokens) for timings."""
-    for line in text[:MAX_LOG_CHARS].splitlines():  # cut the whole text first, then split
+    for line in text[:MAX_LOG_CHARS].splitlines():
         m = TIMING.search(line)  # .search, never .match: journald may prefix every line
         if m:
             yield ("prompt" if m[3] else "gen", (int(m[1]), int(m[2])), _counts(m[4], m[5]))
@@ -67,12 +67,14 @@ def parse_turns(text: str) -> list[Turn]:
     """Completed requests in completion order; progress, junk and unrelated lines are skipped."""
     pending: dict[Key, tuple[float, ...]] = {}  # prompt numbers waiting for their eval line
     turns: list[Turn | None] = []  # completion order; None marks a turn dropped by a junk release
-    latest: dict[Key, int] = {}  # key -> index in turns of its last completed turn
+    latest: dict[Key, int] = {}  # key -> index in turns of its last completed turn, until a prompt or release clears it
     for kind, key, numbers in _events(text):
         if kind == "prompt":
             # a new prompt line replaces an unfinished request with the same key, because task
-            # numbers restart when the server restarts; a junk prompt line only discards it
+            # numbers restart when the server restarts; a junk prompt line only discards it.
+            # It also unbinds the last completed turn, so a later release cannot reach it
             pending.pop(key, None)
+            latest.pop(key, None)
             if numbers is not None:
                 pending[key] = numbers
         elif kind == "gen":
@@ -80,13 +82,13 @@ def parse_turns(text: str) -> list[Turn]:
             if prompt is not None and numbers is not None:
                 latest[key] = len(turns)
                 turns.append(_turn(key, prompt, numbers))
-        elif key in latest:  # release; a release binds to the last completed turn even if a newer prompt is pending
+        elif (i := latest.pop(key, None)) is not None:
+            # a release binds to the last turn completed for this key, provided no newer prompt
+            # and no other release followed it; popping makes a repeat release a no-op
             if numbers is None:
-                turns[latest[key]] = None
-                del latest[key]
+                turns[i] = None
             else:
-                i = latest[key]
-                turns[i] = replace(turns[i], context_tokens=int(numbers[0]))  # Turn is frozen
+                turns[i] = replace(turns[i], context_tokens=int(numbers[0]))
     return [turn for turn in turns if turn is not None]
 
 
