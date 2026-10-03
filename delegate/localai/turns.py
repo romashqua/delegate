@@ -113,7 +113,7 @@ def summarize(turns: Iterable[Turn]) -> dict:
 
 
 def turns_report(text: str, top: int) -> dict:
-    """Сводка по логу: общая сводка, до `top` самых долгих ходов и сводка по каждому слоту."""
+    """Report for one log: overall summary, up to `top` slowest turns and a summary per slot."""
     turns = parse_turns(text)
     slowest = [
         {**asdict(turn), "gen_tps": turn.gen_tps, "total_s": round(turn.prefill_s + turn.gen_s, 1)}
