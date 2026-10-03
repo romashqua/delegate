@@ -22,6 +22,7 @@ CTX="${CTX:-131072}" # делится между слотами: 2 × 64K
 SLOTS="${SLOTS:-2}"
 KV_TYPE="${KV_TYPE:-q8_0}"
 REASONING="${REASONING:-medium}"
+THINK_BUDGET="${THINK_BUDGET:-2048}" # потолок рассуждений на ход агента (см. mac/node.sh); -1 — без ограничения
 CACHE_RAM="${CACHE_RAM:-2048}" # МиБ RAM под кэш промптов; RAM нужна весам и n-gram-таблице
 CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-8}"
 # Замер Flash-Next на T14p (CPU 45 Вт, P-ядра): ubatch 512 — prefill 104, генерация 8.7 ток/с; 1024 — 154 и 8.25;
@@ -97,6 +98,7 @@ if model_uses_qwen_template; then
   # Системные сообщения посреди диалога (Claude Code >= 2.1.208) ломают штатный шаблон Qwen: llama.cpp #27367.
   template="$(require_chat_template "$MODELS_DIR")"
   args+=(--chat-template-file "$template" --reasoning-format deepseek)
+  args+=(--reasoning-budget "$THINK_BUDGET" --reasoning-budget-message "Thinking budget reached: stop deliberating and take the next concrete step now.")
 fi
 if [ "$MODEL_QWEN38" = "1" ]; then
   args+=(--reasoning-effort "$REASONING")

@@ -29,7 +29,7 @@ AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 AGENT_LOG="$STATE_DIR/mac-node-agent.log"
 AGENT_THROTTLE_S=30
 # Настройки узла, которые autostart on переносит в LaunchAgent, если они заданы в окружении
-AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING MTP CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT"
+AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT"
 
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 MODEL="$MODELS_DIR/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf"
@@ -50,6 +50,9 @@ CTX="${CTX:-65536}"
 SLOTS="${SLOTS:-2}"
 KV_TYPE="${KV_TYPE:-q8_0}"
 REASONING="${REASONING:-medium}" # none | low | medium | xhigh (шаблон froggeric понимает и high/max)
+# Потолок рассуждений на один ход агента: без него Qwen уходит в 4–16K токенов «думания» за ход
+# (до 40 мин при 6–9 ток/с), шаг упирается в --timeout, не записав ни строки. -1 — без ограничения.
+THINK_BUDGET="${THINK_BUDGET:-2048}"
 MTP="${MTP:-0}"                  # 1 — экспериментальное ускорение draft-mtp, +1.4 ГБ: только с поднятым лимитом
 CACHE_RAM="${CACHE_RAM:-1024}"   # МиБ RAM под кэш промптов вытесненных слотов
 CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-4}"
@@ -107,6 +110,7 @@ prepare_node() {
     -c "$CTX" -np "$SLOTS" -ngl all -fa on -ctk "$KV_TYPE" -ctv "$KV_TYPE"
     --load-mode mmap
     --jinja --chat-template-file "$template" --reasoning-format deepseek --reasoning-effort "$REASONING"
+    --reasoning-budget "$THINK_BUDGET" --reasoning-budget-message "Thinking budget reached: stop deliberating and take the next concrete step now."
     --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 0
     --ctx-checkpoints "$CTX_CHECKPOINTS" --cache-ram "$CACHE_RAM"
     --no-webui --cors-origins localhost

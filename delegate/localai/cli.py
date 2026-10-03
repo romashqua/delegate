@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
+import subprocess
+import sys
 import threading
 import traceback
 
@@ -18,6 +21,8 @@ from .paths import state_root
 from .procs import append_private
 
 WORKERS = ("auto", "mac", "lenovo", "nvidia")
+KEEP_AWAKE = frozenset({"run", "answer", "auto", "resume", "autopilot"})
+CAFFEINATE = "/usr/bin/caffeinate"
 DEFAULT_TIMEOUT_S = 3600  # a local model can think 10-20 min before its first edit
 EXIT_INTERRUPTED = 130
 
@@ -129,12 +134,25 @@ def _crash(exc: Exception) -> dict:
     return {"status": "error", "error": f"внутренняя ошибка {type(exc).__name__}: {exc}", "log": str(log) if log else None}
 
 
+def keep_awake(command: str) -> None:
+    """Long commands keep the Mac awake until this process exits: asleep, the step timeouts stop counting
+    (monotonic clock) and a run hangs for hours. -s holds only on AC power; closing the lid still sleeps."""
+    if sys.platform != "darwin" or command not in KEEP_AWAKE:
+        return
+    try:
+        subprocess.Popen([CAFFEINATE, "-i", "-s", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass  # no caffeinate: the run still works, it just may sleep
+
+
 def main(argv: list[str] | None = None) -> int:
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _on_signal)
         signal.signal(signal.SIGINT, _on_signal)
     try:
         args = build_parser().parse_args(argv)
+        keep_awake(args.command)
         payload, code = args.handler(args)
     except DelegateError as exc:
         payload, code = {"status": "error", "error": str(exc)}, commands.EXIT_INPUT
