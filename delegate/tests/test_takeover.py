@@ -42,8 +42,9 @@ def _program(fake_claude, workers, takeovers=(), arbiter="VERDICT: reject - wron
     )
 
 
-def _run(cfg, repo, budget=12):
-    state = run_auto(cfg, repo, GOAL, TEST_CMD, max_parallel=2, timeout_s=60, env=dict(os.environ), budget=budget)
+def _run(cfg, repo, budget=12, timeout_s=60):
+    state = run_auto(cfg, repo, GOAL, TEST_CMD, max_parallel=2, timeout_s=timeout_s, env=dict(os.environ),
+                     budget=budget)
     return state, build_auto_report(state)
 
 
@@ -294,18 +295,50 @@ def test_a_truncated_final_diff_needs_a_human(repo, cfg, fake_claude, monkeypatc
     assert any("обрезан" in note for note in report["notes"])
 
 
-def test_takeover_continues_from_the_cluster_partial_work(repo, cfg, fake_claude):
+def test_takeover_continues_work_cut_short_by_the_time_limit(repo, cfg, fake_claude, monkeypatch):
+    from localai import outcome
+    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 0)
+    _program(fake_claude, [{"write": {"calc.py": BAD_ADD}, "sleep": 30}],
+             [{"match": "Take over", "write": {"calc.py": GOOD_BODY}, "result": "DONE - fixed the sign"}],
+             arbiter="VERDICT: fixed - nothing to add")
+
+    _, report = _run(cfg, repo, timeout_s=3)
+
+    task = report["tasks"][0]
+    local, taken = load_state(task["run_id"]), load_state(task["escalated"])
+    prompt = _takeover_calls(fake_claude)[0]["stdin"]
+    assert report["status"] == "ok", report
+    assert taken.base_commit == local.base_commit  # diffs and merge show the cluster commits too
+    assert "partial work" in prompt and "return a - b" in prompt  # the cluster diff, as data
+
+
+def test_takeover_after_an_arbiter_rejection_starts_clean(repo, cfg, fake_claude):
+    """Review H1: rejected cluster code must never be inherited and merged unreviewed."""
     bad = {"write": {"calc.py": BAD_ADD}, "result": "implemented"}
     _program(fake_claude, [bad, bad],
-             [{"match": "Take over", "write": {"calc.py": GOOD_BODY}, "result": "DONE - fixed the sign"}])
+             [{"match": "Take over", "write": {"calc.py": GOOD_BODY}, "result": "DONE - implemented"}])
 
     _, report = _run(cfg, repo)
 
     task = report["tasks"][0]
     local, taken = load_state(task["run_id"]), load_state(task["escalated"])
-    assert report["status"] == "ok", report
-    assert taken.base_commit == local.head != local.base_commit
-    assert "partial work" in _takeover_calls(fake_claude)[0]["stdin"]
+    assert taken.base_commit == local.base_commit
+    assert "partial work" not in _takeover_calls(fake_claude)[0]["stdin"]
+
+
+def test_partial_takeover_without_edits_is_rechecked_and_merged(repo, cfg, fake_claude, monkeypatch):
+    """Review M1: Claude finds the cluster work complete; the tip is tested and merged, not no_changes."""
+    from localai import takeover
+    monkeypatch.setattr(takeover, "resume_point", lambda failed, base: failed.head)
+    _program(fake_claude, [{"write": {"calc.py": GOOD_BODY}, "result": "implemented"}],
+             [{"match": "Take over", "result": "DONE - the cluster work is complete"}])
+
+    _, report = _run(cfg, repo)
+
+    task = report["tasks"][0]
+    taken = load_state(task["escalated"])
+    assert task["merged"] and task["status"] == "ok", report
+    assert taken.rounds[-1].rechecked and taken.rounds[-1].tests_passed
 
 
 def test_takeover_after_a_scope_violation_starts_clean(repo, cfg, fake_claude):

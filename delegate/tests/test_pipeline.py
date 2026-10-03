@@ -446,9 +446,20 @@ def test_worker_out_of_continuations_goes_to_the_arbiter(repo, cluster, fake_bac
 
     _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3, arbiter="claude")
 
+    arbiter, = fake_claude.calls("claude")
     assert len(fake_claude.calls("worker")) == 2
     assert report["status"] == "ok", report
-    assert len(fake_claude.calls("claude")) == 1
+    assert "stopped at its time limit" in arbiter["stdin"]
+
+
+def test_stopped_worker_without_tests_is_never_unverified(repo, cluster, fake_backend, fake_claude, monkeypatch):
+    from localai import outcome
+    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 0)
+    fake_claude.program(worker=[SLOW_GOOD])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3, test=None)
+
+    assert report["status"] == "timed_out", report
 
 
 def test_worker_out_of_continuations_without_arbiter_is_timed_out(repo, cluster, fake_backend, fake_claude,
@@ -462,12 +473,11 @@ def test_worker_out_of_continuations_without_arbiter_is_timed_out(repo, cluster,
     assert report["status"] == "timed_out", report
 
 
-def test_worker_that_never_edits_ends_as_timeout_error(repo, cluster, fake_backend, fake_claude, monkeypatch):
-    from localai import outcome
-    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 1)
+def test_stopped_worker_without_progress_is_not_continued(repo, cluster, fake_backend, fake_claude):
+    """A hung backend must not hold the node for (1 + MAX_CONTINUATIONS) time limits."""
     fake_claude.program(worker=[{"sleep": 30}, {"sleep": 30}])
 
     _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=2)
 
     assert report["status"] == "error" and "таймаут" in report["error"]
-    assert len(fake_claude.calls("worker")) == 2
+    assert len(fake_claude.calls("worker")) == 1

@@ -7,7 +7,9 @@ from .state import Round, RunState
 OK_STATUSES = frozenset({"ok", "unverified"})
 ARBITRABLE = frozenset({"ok", "unverified", "unreviewed", "review_concerns", "tests_failed", "timed_out"})
 ARBITER_GOOD = frozenset({"approve", "fixed"})
-MAX_CONTINUATIONS = 2  # local nodes are slow: a big task takes up to (1 + this) worker time limits
+# Local nodes are slow: a big task takes up to (1 + this) worker time limits, plus one fresh-session
+# call when a stopped session cannot be resumed. Only a stopped round that committed something continues.
+MAX_CONTINUATIONS = 2
 
 
 def _worker_rounds(state: RunState) -> int:
@@ -54,7 +56,7 @@ def final_status(state: RunState) -> tuple[str, str | None]:
     if current is None:
         return "no_changes", None
     status, error = _checked_status(state, current)
-    if last.worker_timed_out and status in OK_STATUSES:
+    if last.worker_timed_out and status in OK_STATUSES:  # unverified too: nothing checked it is complete
         return "timed_out", None  # stopped mid-edit: green checks are not enough, the arbiter decides
     return status, error
 

@@ -107,9 +107,14 @@ ARBITER_SYSTEM = (
 )
 
 
-def arbiter_task(spec: str, scope: tuple[str, ...], diff: str, tests: str, issues: tuple[str, ...]) -> str:
+def arbiter_task(spec: str, scope: tuple[str, ...], diff: str, tests: str, issues: tuple[str, ...],
+                 stopped: bool = False) -> str:
+    warning = ("The worker was stopped at its time limit and may not have finished. Check every item of the "
+               "specification against the diff, not only what the tests cover; approve only complete work.\n\n"
+               if stopped else "")
     return (
         "Arbitrate this delegated task (local-ai).\n\n"
+        f"{warning}"
         f"## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n"
         f"## Tests\n{tests}\n\n## Reviewer issues\n{_bullets(issues)}\n\n"
         f"## Diff against the base\n```diff\n{diff}\n```\n"
@@ -134,12 +139,13 @@ def fence(text: str, marker: str) -> str:
 
 
 def takeover_task(spec: str, scope: tuple[str, ...], read: tuple[str, ...], failure: str, tests: str | None,
-                  marker: str, partial: bool = False) -> str:
+                  marker: str, partial_diff: str | None = None) -> str:
     retry = (f"## Tests failed after your previous attempt (it is in the worktree)\n{fence(tests, marker)}\n\n"
              if tests else "")
-    start = ("The worktree already holds the cluster's partial work, committed. Finish it: keep what is "
-             "correct, fix or rewrite the rest; do not trust it more than the failure report below.\n\n"
-             if partial else "")
+    start = ("## Cluster's partial work, already in the worktree (stopped at its time limit)\n"
+             "Finish it. Check every changed file against the specification: keep what is correct, fix the "
+             "rest, and revert or empty anything the specification does not need. Nobody reviews this "
+             f"diff after you.\n{fence(partial_diff, marker)}\n\n" if partial_diff is not None else "")
     return (
         "Take over this delegated task (local-ai).\n\n"
         f"{start}## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n## Context files\n{_bullets(read)}\n\n"

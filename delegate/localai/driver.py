@@ -35,7 +35,6 @@ def drive(ctx: RunContext, state: RunState, reply: ClaudeReply) -> tuple[RunStat
     """Worker rounds until done; returns the state, the pre-arbiter status and an error text.
     A worker stopped at the time limit continues its session (outcome.MAX_CONTINUATIONS times); the
     stopped round is tested but not reviewed, the continuation rechecks the branch tip."""
-    resumed = False
     while True:
         state = replace(state, session_id=reply.session_id or state.session_id)
         question = extract_question(reply.text) if reply.ok else None
@@ -45,16 +44,15 @@ def drive(ctx: RunContext, state: RunState, reply: ClaudeReply) -> tuple[RunStat
                 return step.state, step.stop, None
             state, reply = step.state, step.reply
             continue
+        resumed = bool(state.rounds) and state.rounds[-1].worker_timed_out  # also after `delegate answer`
         more = reply.timed_out and can_continue(state)
         state, round_ = finish_round(ctx, state, reply, by="worker", review=not more, recheck=resumed)
-        if more and not round_.violations:
+        if more and round_.commit and not round_.violations:  # no progress (a hung backend): stop here
             state, reply = continue_worker(ctx, state, round_)
-            resumed = True
             continue
         if not needs_fix(state, round_):
             break
         reply = call_worker(ctx, state, worker_feedback(round_), f"worker-{len(state.rounds)}")
-        resumed = False
     status, error = final_status(state)
     return state, status, error
 

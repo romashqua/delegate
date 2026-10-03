@@ -174,3 +174,26 @@ def test_long_answer_keeps_its_tail_for_markers():
     reply = parse_reply(_result(_payload(result=text)), seconds=0)
 
     assert extract_question(reply.text) == "still here?"
+
+
+def test_worker_argv_names_a_new_session_or_resumes_one(tmp_path):
+    from localai.claude_cli import worker_argv
+    sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+    started = worker_argv("claude", tmp_path / "s.json", "sys", session_id=sid)
+    resumed = worker_argv("claude", tmp_path / "s.json", "sys", resume=sid)
+
+    assert started[started.index("--session-id") + 1] == sid and "--resume" not in started
+    assert resumed[resumed.index("--resume") + 1] == sid and "--session-id" not in resumed
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"session_id": "not-a-uuid"},
+    {"session_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "resume": "0f8fad5b-d9cb-469f-a165-70867728950e"},
+])
+def test_worker_argv_rejects_bad_session_arguments(tmp_path, kwargs):
+    from localai.claude_cli import worker_argv
+    from localai.errors import DelegateError
+
+    with pytest.raises(DelegateError):
+        worker_argv("claude", tmp_path / "s.json", "sys", **kwargs)
