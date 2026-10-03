@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Iterable, Iterator
 
 MAX_LOG_CHARS = 2_000_000  # only this prefix of the text is scanned
@@ -110,3 +110,17 @@ def summarize(turns: Iterable[Turn]) -> dict:
         "max_context": max((t.context_tokens for t in items if t.context_tokens is not None), default=None),
         "slowest_turn_s": round(max(t.prefill_s + t.gen_s for t in items), 1) if items else None,
     }
+
+
+def turns_report(text: str, top: int) -> dict:
+    """Сводка по логу: общая сводка, до `top` самых долгих ходов и сводка по каждому слоту."""
+    turns = parse_turns(text)
+    slowest = [
+        {**asdict(turn), "gen_tps": turn.gen_tps, "total_s": round(turn.prefill_s + turn.gen_s, 1)}
+        for turn in sorted(turns, key=lambda t: t.prefill_s + t.gen_s, reverse=True)[:top]
+    ]
+    by_slot = {
+        str(slot): summarize([t for t in turns if t.slot == slot])
+        for slot in sorted({t.slot for t in turns})
+    }
+    return {"summary": summarize(turns), "slowest": slowest, "by_slot": by_slot}

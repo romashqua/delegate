@@ -22,6 +22,7 @@ from .sandbox import sandbox_kind
 from .scope_rules import build_scope
 from .state import RunRequest
 from .stats import stats_report
+from .turns import MAX_LOG_CHARS, turns_report
 from .webui import serve
 
 EXIT_OK, EXIT_ACT, EXIT_INPUT = 0, 1, 2
@@ -154,6 +155,22 @@ def cmd_clean(args: argparse.Namespace) -> Result:
 
 def cmd_ps(args: argparse.Namespace) -> Result:
     return ps_report(_config(args)), EXIT_OK
+
+
+def _top(value: int) -> int:
+    if not 1 <= value <= 50:
+        raise DelegateError("--top: от 1 до 50")
+    return value
+
+
+def cmd_turns(args: argparse.Namespace) -> Result:
+    top = _top(args.top)
+    try:
+        with open(args.log, encoding="utf-8", errors="replace") as log:
+            text = log.read(MAX_LOG_CHARS)  # только начало: логи большие и с бинарным мусором
+    except OSError as exc:
+        raise DelegateError(f"--log {args.log}: не читается ({exc})") from exc
+    return {"status": "ok", "log": args.log, **turns_report(text, top)}, EXIT_OK
 
 
 def cmd_stats(args: argparse.Namespace) -> Result:
