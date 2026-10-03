@@ -8,6 +8,7 @@ from . import gitops
 from .auto_state import AutoState
 from .errors import DelegateError
 from .outcome import effective_round
+from .paths import BRIEF_FILE
 from .state import Round, RunState, run_dir
 
 NEXT = {
@@ -67,7 +68,7 @@ def _optional(state: RunState) -> dict:
     if state.status in ("tests_failed", "needs_human") and current and current.test_tail:
         extra["test_tail"] = current.test_tail[-MAX_TAIL_CHARS:]
     if state.scout is not None:
-        brief = run_dir(state.run_id) / "brief.md"
+        brief = run_dir(state.run_id) / BRIEF_FILE
         extra["scout"] = {**asdict(state.scout), "brief": str(brief) if brief.is_file() else None}
     if state.arbiter is not None:
         extra["arbiter"] = asdict(state.arbiter)
@@ -103,7 +104,7 @@ def build_report(state: RunState) -> dict:
 
 
 AUTO_NEXT = {
-    "ok": "Все задачи влиты, тесты и финальное ревью пройдены: git diff {base}...{branch}, затем delegate merge {id}",
+    "ok": "Все задачи влиты, тесты и ревью пройдены (final_review): git diff {base}...{branch}, затем delegate merge {id}",
     "unverified": "Всё влито, тестов не было: прочитай git diff {base}...{branch}, затем delegate merge {id}",
     "tests_failed": "Полный прогон тестов упал (tests.tail): разберись в {wt}; отказаться — delegate clean {id}",
     "needs_human": "Не всё сошлось (tasks, final_review, notes): влитое лежит в {branch}; задачи разбирай по run_id",
@@ -125,6 +126,7 @@ def build_auto_report(state: AutoState) -> dict:
         "merged": [task.id for task in state.tasks if task.merged],
         "tests": tests,
         "final_review": final,
+        "direct": state.direct,
         "scout": asdict(state.scout) if state.scout else None,
         "notes": list(state.notes),
         "next": AUTO_NEXT.get(status, AUTO_NEXT["error"]).format(**names),

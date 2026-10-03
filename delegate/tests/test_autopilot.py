@@ -18,13 +18,14 @@ def _state(auto_id, status="ok", merged=(True,), calls=3):
 
 class Recorder:
     def __init__(self, statuses=None, resumable=()):
-        self.calls, self.sent = [], []
+        self.calls, self.sent, self.directs = [], [], []
         self.statuses = dict(statuses or {})
         self.resumable_ids = set(resumable)
 
     def hooks(self, store):
-        def run(cfg, repo, goal, test, max_parallel, timeout_s, env, budget, auto_id):
+        def run(cfg, repo, goal, test, max_parallel, timeout_s, env, budget, auto_id, direct=None):
             self.calls.append(("run", goal, auto_id, budget, max_parallel))
+            self.directs.append(direct)
             recorded = next(g for g in store.list() if g.text == goal)
             assert recorded.auto_id == auto_id  # written before any work starts
             outcome = self.statuses.get(goal, "ok")
@@ -178,3 +179,17 @@ def test_goal_message_carries_no_paths_or_raw_output(store, repo_dir):
 
     assert "/wt/" not in body and "/repo" not in body
     assert "more lines" not in failed
+
+
+def test_a_direct_goal_reaches_the_run_with_its_task_shape(store, tmp_path):
+    from localai.plan import DirectTask
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    shape = DirectTask(("a.py",), (), "small")
+    store.add(repo, "direct goal", direct=shape)
+    rec = Recorder()
+
+    autopilot(None, store, {}, once=True, hooks=rec.hooks(store))
+
+    assert rec.directs == [shape]

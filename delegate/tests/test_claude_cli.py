@@ -197,3 +197,13 @@ def test_worker_argv_rejects_bad_session_arguments(tmp_path, kwargs):
 
     with pytest.raises(DelegateError):
         worker_argv("claude", tmp_path / "s.json", "sys", **kwargs)
+
+
+def test_architect_argv_effort_defaults_to_max_and_takes_a_role_level():
+    assert _flag(architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read"), "--effort") == "max"
+    assert _flag(architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read", effort="high"), "--effort") == "high"
+
+
+def test_architect_argv_rejects_unknown_effort():
+    with pytest.raises(DelegateError):
+        architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read", effort="turbo")

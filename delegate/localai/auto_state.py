@@ -48,6 +48,7 @@ class AutoState:
     merged: str | None = None  # commit created by `delegate merge`
     budget: int = 0  # Claude calls allowed (0: runs from before the budget existed)
     claude_calls: int = 0
+    direct: bool = False  # the goal was one ready task: no scout, plan or separate final review
 
 
 def save_auto(state: AutoState) -> None:

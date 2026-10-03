@@ -23,10 +23,12 @@ from .outcome import OK_STATUSES
 from .pipeline import start_run
 from .plan import PlannedTask
 from .scope_rules import Scope, build_scope
-from .state import RunRequest, RunState
+from .paths import BRIEF_FILE
+from .state import RunRequest, RunState, run_dir
 from .takeover import takeover_run
 
 AUTO_FIX_ROUNDS = 1
+MAX_BRIEF_CHARS = 20_000  # about scout.MAX_BRIEF_WORDS words; code-heavy briefs are cut, not dropped
 NO_BUDGET = "бюджет вызовов Claude исчерпан: задача не передана Claude"
 
 
@@ -51,6 +53,16 @@ def _escalate(cfg: ClusterConfig, request: RunRequest, scope: Scope, base: str, 
     return Attempt(local, taken)
 
 
+def _goal_brief(auto_id: str) -> str:
+    """The goal's scout brief for the task workers (a second scout per task cost 11 minutes). It reaches
+    only the worker prompt, never the spec that the reviewer, the arbiter and a takeover treat as truth."""
+    path = run_dir(auto_id) / BRIEF_FILE
+    if not path.is_file():
+        return ""  # the goal scout failed or the goal is direct: workers start without a brief
+    brief = path.read_text(encoding="utf-8", errors="replace").strip()
+    return brief if len(brief) <= MAX_BRIEF_CHARS else brief[:MAX_BRIEF_CHARS] + "\n[…сводка обрезана]"
+
+
 def _run_one(cfg: ClusterConfig, state: AutoState, task: PlannedTask, base: str, timeout_s: int,
              env: Mapping[str, str], budget: ClaudeBudget) -> Attempt | AutoTask:
     root = Path(state.worktree)
@@ -60,9 +72,9 @@ def _run_one(cfg: ClusterConfig, state: AutoState, task: PlannedTask, base: str,
         return AutoTask(task.id, task.title, "needs_human", None, False, f"план: {exc}")
     claude = "claude" if budget.has_room() else "session"  # out of budget: no answers, no arbiter
     request = RunRequest(
-        repo=state.repo, spec=task.spec, scope=scope.entries, read=scope.read, test=task.test,
-        size=task.size, worker="auto", reviewer="auto", fix_rounds=AUTO_FIX_ROUNDS, questions=claude,
-        arbiter=claude, timeout_s=timeout_s, artifacts=scope.artifacts,
+        repo=state.repo, spec=task.spec, scope=scope.entries, read=scope.read, test=task.test, size=task.size,
+        worker="auto", reviewer="auto", fix_rounds=AUTO_FIX_ROUNDS, questions=claude, arbiter=claude,
+        timeout_s=timeout_s, scout="off", artifacts=scope.artifacts, brief=_goal_brief(state.auto_id),
     )
     local = start_run(cfg, request, scope, env, base=base, copy_read=False)
     return _escalate(cfg, request, scope, base, local, budget, env)

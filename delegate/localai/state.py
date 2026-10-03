@@ -40,6 +40,7 @@ class RunRequest:
     timeout_s: int
     scout: str = "auto"  # auto (on for --size big) | on | off
     artifacts: tuple[str, ...] = ()  # extra exact artifact names (git config local-ai.artifact)
+    brief: str = ""  # a ready scout brief (the auto goal's), shown to the worker only when scout is off
 
 
 @dataclass(frozen=True)

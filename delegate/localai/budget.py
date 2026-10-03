@@ -1,4 +1,5 @@
-"""Claude (subscription) calls allowed per autopilot goal. The plan and the final review always run. A task
+"""Claude (subscription) calls allowed per autopilot goal. The plan and the final review always run, except
+for a direct goal (no plan; no final review when its arbiter approved the diff untouched). A task
 is launched with Claude (questions, arbiter) only while the budget has room, and a takeover only if it fits,
 so the overshoot is bounded by the tasks already in flight (each makes at most MAX_QUESTIONS answers and one
 arbiter call)."""

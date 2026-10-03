@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+BRIEF_FILE = "brief.md"  # the scout brief inside a run or auto run folder
+
 
 def state_root() -> Path:
     return Path("~/.local/state/local-ai").expanduser()

@@ -13,7 +13,7 @@ from .backends import Probe, probe_all
 from .config import ClusterConfig
 from .driver import conclude, drive, fail, finish
 from .errors import DelegateError
-from .paths import worktrees_dir
+from .paths import BRIEF_FILE, worktrees_dir
 from .prompts import scout_task, worker_answer, worker_task
 from .questions import record_answer
 from .scope_rules import Scope
@@ -43,11 +43,11 @@ def guarded(run_id: str, work: Callable[[], RunState]) -> RunState:
 def _scout(cfg: ClusterConfig, state: RunState, probes: Mapping[str, Probe], env: Mapping[str, str]) -> tuple[RunState, str]:
     request = state.request
     if not scout_enabled(request):
-        return state, ""
+        return state, request.brief  # the worker prompt fences it as unverified context; never in the spec
     folder = run_dir(state.run_id)
     task = scout_task(request.spec, request.scope, request.read)
     view, brief = scout_brief(cfg, probes, Path(state.worktree), task, state.run_id, request.timeout_s, env,
-                              folder / "logs", folder / "brief.md")
+                              folder / "logs", folder / BRIEF_FILE)
     note = () if view.ok else (f"разведка не удалась: {view.error}",)
     scouted = replace(state, scout=view, notes=(*state.notes, *note))
     save_state(scouted)

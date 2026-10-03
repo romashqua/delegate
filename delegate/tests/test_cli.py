@@ -222,3 +222,44 @@ def test_cloud_refusal_leaves_no_run_directory(capsys, env_file, repo, spec_file
     _main(capsys, "--env-file", str(env_file), "run", "--spec", str(spec_file), "--scope", "calc.py", "--worker", "nvidia")
 
     assert not runs_dir().exists() or not any(runs_dir().iterdir())
+
+
+def test_queue_add_with_scope_records_a_direct_goal(capsys, env_file, repo, tmp_path, monkeypatch):
+    monkeypatch.chdir(repo)
+    goal = tmp_path / "goal.md"
+    goal.write_text("# Add calc.add\n\nImplement it.")
+
+    code, out = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal),
+                      "--scope", "calc.py", "--read", "README.md", "--size", "big")
+
+    assert code == 0
+    assert out["goal"]["direct"] == {"scope": ["calc.py"], "read": ["README.md"], "size": "big"}
+
+
+def test_queue_add_without_scope_is_a_planned_goal_and_read_alone_is_refused(capsys, env_file, repo, tmp_path, monkeypatch):
+    monkeypatch.chdir(repo)
+    goal = tmp_path / "goal.md"
+    goal.write_text("Build it.")
+
+    _, planned = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal))
+    code, refused = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal), "--read", "a.py")
+
+    assert planned["goal"]["direct"] is None
+    assert code != 0 and "--scope" in refused["error"]
+
+
+def test_queue_add_resolves_scope_from_the_current_directory_and_checks_it_now(capsys, env_file, repo, tmp_path,
+                                                                               monkeypatch):
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "calc.py").write_text("")
+    monkeypatch.chdir(repo / "pkg")
+    goal = tmp_path / "goal.md"
+    goal.write_text("Build it.")
+
+    _, nested = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal), "--scope", "calc.py")
+    code, escaped = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal), "--scope", "../../x.py")
+    size_code, _ = _main(capsys, "--env-file", str(env_file), "queue", "add", "--goal", str(goal), "--size", "big")
+
+    assert nested["goal"]["direct"]["scope"] == ["pkg/calc.py"]
+    assert code != 0 and escaped["status"] == "error"
+    assert size_code != 0

@@ -143,3 +143,32 @@ def test_recover_requeues_dead_goals_and_keeps_their_auto_id(store, repo_dir):
 def test_pid_alive():
     assert pid_alive(os.getpid())
     assert not pid_alive(0)
+
+
+def test_add_keeps_a_direct_task_shape(store, repo_dir):
+    from localai.plan import DirectTask
+
+    goal = store.add(repo_dir, "build it", direct=DirectTask(("a.py", "tests/test_a.py"), ("b.py",), "big"))
+
+    assert store.get(goal.id).direct == DirectTask(("a.py", "tests/test_a.py"), ("b.py",), "big")
+
+
+def test_goal_files_from_before_direct_tasks_still_load(store, repo_dir, tmp_path):
+    import json
+
+    goal = store.add(repo_dir, "build it")
+    path = tmp_path / "goals" / f"{goal.id}.json"
+    data = json.loads(path.read_text())
+    del data["direct"]
+    path.write_text(json.dumps(data))
+
+    assert store.get(goal.id).direct is None
+
+
+@pytest.mark.parametrize("scope,read,size", [((), (), "small"), (("a.py",), (), "huge"), (("",), (), "small"),
+                                             (("a.py",) * 51, (), "small"), (("a.py",), ("",), "small")])
+def test_add_rejects_bad_direct_tasks(store, repo_dir, scope, read, size):
+    from localai.plan import DirectTask
+
+    with pytest.raises(GoalError):
+        store.add(repo_dir, "build it", direct=DirectTask(scope, read, size))

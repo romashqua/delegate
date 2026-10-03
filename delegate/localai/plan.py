@@ -11,6 +11,8 @@ MAX_PATHS = 50
 MAX_SPEC_CHARS = 20_000
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SIZES = ("big", "small")
+DIRECT_ID = "goal"
+MAX_TITLE_CHARS = 200
 
 
 class PlanError(ValueError):
@@ -27,6 +29,14 @@ class PlannedTask:
     test: str | None
     size: str
     depends_on: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DirectTask:
+    """A goal that already is a task (spec + scope, usually with acceptance tests): no scout, no plan."""
+    scope: tuple[str, ...]
+    read: tuple[str, ...] = ()
+    size: str = "small"
 
 
 def _text(item: dict, key: str, limit: int, where: str) -> str:
@@ -96,3 +106,24 @@ def parse_plan(text: str) -> tuple[PlannedTask, ...]:
     if len({t.id for t in tasks}) != len(tasks):
         raise PlanError("повторяющиеся id задач")
     return _ordered(tasks)
+
+
+def check_direct(direct: DirectTask) -> DirectTask:
+    """Same path rules as a planned task; build_scope checks the paths against the repo at run time."""
+    where = "прямая задача"
+    if direct.size not in SIZES:
+        raise PlanError(f"{where}: size должен быть big или small")
+    return DirectTask(_paths({"scope": list(direct.scope)}, "scope", True, where),
+                      _paths({"read": list(direct.read)}, "read", False, where), direct.size)
+
+
+def _title(goal: str) -> str:
+    first = next((line.strip().lstrip("#").strip() for line in goal.splitlines() if line.strip()), "")
+    return first[:MAX_TITLE_CHARS] or DIRECT_ID
+
+
+def direct_plan(goal: str, test: str | None, direct: DirectTask) -> tuple[PlannedTask, ...]:
+    """The goal text is the task spec verbatim: the user (or the session) already wrote it."""
+    shape = check_direct(direct)
+    spec = _text({"goal": goal}, "goal", MAX_SPEC_CHARS, "прямая задача")
+    return (PlannedTask(DIRECT_ID, _title(goal), spec, shape.scope, shape.read, test, shape.size, ()),)
