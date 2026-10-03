@@ -170,3 +170,20 @@ td .sub { color: var(--muted); font-size: 12px; }
   .filters label { flex: 1 1 100%; justify-content: space-between; }
   select { flex: 1; max-width: none; }
 }
+
+.mode { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.mode::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--neutral); }
+.mode.on { color: var(--ink-2); }
+.mode.on::before { background: var(--good); animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .mode.on::before { animation: none; } }
+
+.node-speed { margin: 4px 0 8px; }
+.speed-head { display: flex; align-items: baseline; gap: 6px; }
+.speed-value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.speed-unit { font-size: 12px; color: var(--ink-2); }
+.spark { display: block; width: 100%; max-width: 100%; height: 36px; margin-top: 2px; }
+.spark-line { fill: none; stroke: var(--meter-fill); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.speed-peak { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.slot-line { font-size: 12px; color: var(--ink-2); margin-top: 2px; font-variant-numeric: tabular-nums; }
+#economy .kpis { margin-bottom: 12px; }

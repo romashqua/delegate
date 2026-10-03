@@ -11,7 +11,7 @@ const GROUPS = [
   { key: "ok", label: "Готово", color: "var(--good)", statuses: ["ok"] },
   { key: "unverified", label: "Без проверки", color: "var(--warning)", statuses: ["unverified"] },
   { key: "attention", label: "Нужен разбор", color: "var(--serious)",
-    statuses: ["tests_failed", "review_concerns", "unreviewed", "needs_human", "stalled"] },
+    statuses: ["tests_failed", "review_concerns", "unreviewed", "needs_human", "stalled", "timed_out"] },
   { key: "failed", label: "Без результата", color: "var(--critical)",
     statuses: ["error", "scope_violation", "cluster_down", "no_changes"] },
   { key: "active", label: "В работе", color: "var(--neutral)", statuses: ["running", "question"] },
@@ -21,7 +21,7 @@ const GROUPS = [
 const STATUS_LABELS = {
   ok: "готово", unverified: "без проверки тестами", unreviewed: "без ревью", review_concerns: "замечания ревью",
   tests_failed: "тесты красные", needs_human: "нужен человек", scope_violation: "вне scope", error: "ошибка",
-  no_changes: "без изменений", cluster_down: "кластер недоступен", running: "в работе", stalled: "завис", question: "ждёт ответа",
+  no_changes: "без изменений", timed_out: "не уложился во время", cluster_down: "кластер недоступен", running: "в работе", stalled: "завис", question: "ждёт ответа",
   done: "завершён", cleaned: "очищен",
 };
 
@@ -207,12 +207,17 @@ function stamp() {
   document.getElementById("updated").textContent = `обновлено ${now}`;
 }
 
+function acceptLive(payload) {
+  view.live = payload;
+  recordSpeeds(payload.nodes);
+  renderLive();
+  reportError("live", null);
+  stamp();
+}
+
 async function refreshLive() {
   try {
-    view.live = await fetchJson("/api/live");
-    renderLive();
-    reportError("live", null);
-    stamp();
+    acceptLive(await fetchJson("/api/live"));
   } catch (err) {
     reportError("live", err);
   }
@@ -255,6 +260,7 @@ function nodeCard(node) {
     el("div", { class: "node-head" },
       el("span", { class: "node-name", text: node.cloud ? `${node.name} · облако` : node.name }), health),
     el("div", { class: "node-model", text: node.model }),
+    node.cloud ? null : nodeSpeed(node.name),
     meterRow("код", node.slots.worker),
     meterRow("ревью", node.slots.review),
     node.healthy ? null : el("div", { class: "node-detail", text: node.detail }));
@@ -316,6 +322,49 @@ function renderKpis(stats) {
     kpi("Медиана времени", fmtDuration(stats.median_s), "завершённых запусков"),
     kpi("delegate ask", String(askCount), askCount ? `успешно ${askOk}` : null),
   );
+}
+
+// ---------- period: tokens and economy ----------
+
+function fmtTokens(n) {
+  if (n === null || n === undefined) return "—";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} млн`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} тыс`;
+  return String(n);
+}
+
+function fmtUsd(value) {
+  return value === null || value === undefined ? "—" : `$${value.toFixed(2)}`;
+}
+
+function tokenRow(name, t) {
+  return el("tr", {},
+    el("td", { text: name === "claude" ? "Claude (подписка)" : name }),
+    el("td", { class: "num", text: String(t.calls) }),
+    el("td", { class: "num", text: fmtTokens(t.input + t.cache_creation) }),
+    el("td", { class: "num", text: fmtTokens(t.cache_read) }),
+    el("td", { class: "num", text: fmtTokens(t.output) }),
+    el("td", { class: "num", text: fmtDuration(t.api_s) }),
+    el("td", { class: "num", text: t.tok_s === null ? "—" : String(t.tok_s) }));
+}
+
+function renderEconomy(stats) {
+  const target = document.getElementById("economy");
+  const entries = Object.entries(stats.tokens || {});
+  const eco = stats.economy;
+  if (!eco || !entries.length) {
+    target.replaceChildren(empty("Учёта токенов нет: он появляется, когда вызов исполнителя завершился с отчётом."));
+    return;
+  }
+  const kpis = el("div", { class: "kpis" },
+    kpi("Кластер сгенерировал", fmtTokens(eco.local_output_tokens), "токенов вывода на своих машинах"),
+    kpi("Работа кластера в ценах Opus", fmtUsd(eco.local_opus_usd), "столько стоила бы она по API Opus 5.5"),
+    kpi("Работа Claude в ценах Opus", fmtUsd(eco.claude_opus_usd), "на подписке — расход лимитов"),
+    kpi("Доля кластера", fmtPct(eco.local_share), "от всей работы в ценах Opus"));
+  const headers = [{ label: "Кто" }, { label: "Вызовов", num: true }, { label: "Ввод", num: true },
+    { label: "Из кеша", num: true }, { label: "Вывод", num: true }, { label: "Время API", num: true },
+    { label: "ток/с", num: true }];
+  target.replaceChildren(kpis, table(headers, entries.map(([name, t]) => tokenRow(name, t))));
 }
 
 // ---------- period: daily chart ----------
@@ -537,6 +586,7 @@ function renderPeriod() {
   if (!stats || !runs) return;
   renderRepoOptions(runs.repos);
   renderKpis(stats);
+  renderEconomy(stats);
   renderDaily(stats, stats.since_days);
   renderWorkers(stats);
   renderReviewers(stats);
@@ -559,9 +609,11 @@ function start() {
   legend(document.getElementById("legend-daily"), GROUPS.slice(0, 5));
   legend(document.getElementById("legend-workers"), GROUPS.slice(0, 5));
   setupFilters();
+  setStreaming(false);
   refreshLive();
   refreshStats();
-  setInterval(() => { if (!document.hidden) refreshLive(); }, LIVE_REFRESH_MS);
+  openStream();
+  setInterval(() => { if (!document.hidden && !live.streaming) refreshLive(); }, LIVE_REFRESH_MS);
   setInterval(() => { if (!document.hidden) refreshStats(); }, STATS_REFRESH_MS);
   let resizeTimer = null;
   window.addEventListener("resize", () => {
