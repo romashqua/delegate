@@ -75,7 +75,8 @@ def test_explicit_worker_that_is_down_falls_back_with_note():
         ("nvidia", ("mac", "nvidia"), True, "mac"),
         ("lenovo", ("mac", "lenovo", "nvidia"), True, "nvidia"),
         ("lenovo", ("mac", "lenovo", "nvidia"), False, "mac"),
-        ("mac", ("mac", "lenovo", "nvidia"), True, "mac"),
+        ("mac", ("mac", "lenovo", "nvidia"), True, "lenovo"),
+        ("mac", ("mac", "nvidia"), True, "mac"),
     ],
 )
 def test_reviewer_pairing(worker, healthy, cloud, expected):
@@ -87,7 +88,9 @@ def test_reviewer_pairing(worker, healthy, cloud, expected):
 
 
 def test_same_model_review_is_noted():
-    _, notes = choose_reviewer(ALL, "auto", ALL["mac"], True)
+    probes = _probes("mac")
+
+    _, notes = choose_reviewer(probes, "auto", probes["mac"], False)
 
     assert any("та же модель" in n for n in notes)
 
