@@ -6,10 +6,12 @@
 const STREAM_PATH = "/api/stream";
 const STREAM_RETRY_MS = 5000;
 const SPEED_HISTORY = 90; // points: three minutes at the server's 2 s interval
+const STREAM_STALL_MS = 15000; // no event for this long: the stream is dead, fall back to polling
+const CHANGED_DEBOUNCE_MS = 5000; // run states change often during a run; /api/stats re-reads every log
 const SPARK_WIDTH = 220;
 const SPARK_HEIGHT = 36;
 
-const live = { streaming: false, speeds: new Map() };
+const live = { streaming: false, speeds: new Map(), abort: null, changedTimer: null, stopped: false };
 
 function recordSpeeds(nodes) {
   const now = Date.now();
@@ -61,15 +63,21 @@ function slotLine(slot) {
     el("span", { class: "muted", text: ` · ${slot.decoded} ток. в ответе` }));
 }
 
+function speedText(node) {
+  if (!node.busy) return "—";
+  const measured = node.slots.some((s) => s.processing && s.tok_s !== null);
+  return measured ? String(node.tok_s) : "—"; // a busy slot without a second sample has no speed yet
+}
+
 function nodeSpeed(name) {
   const node = ((view.live && view.live.nodes) || []).find((n) => n.backend === name);
   if (!node) return null;
   if (!node.ok) return el("div", { class: "node-detail", text: `слоты: ${node.error || "нет ответа"}` });
   return el("div", { class: "node-speed" },
     el("div", { class: "speed-head" },
-      el("span", { class: "speed-value", text: node.busy ? String(node.tok_s) : "—" }),
+      el("span", { class: "speed-value", text: speedText(node) }),
       el("span", { class: "speed-unit", text: node.busy ? "ток/с сейчас" : "простаивает" }),
-      peakSpeed(name) ? el("span", { class: "speed-peak", text: `пик ${peakSpeed(name)} за 3 мин` }) : null),
+      peakSpeed(name) ? el("span", { class: "speed-peak", text: `пик ${peakSpeed(name)}` }) : null),
     sparkline(name),
     ...node.slots.map(slotLine));
 }
@@ -98,15 +106,24 @@ function handleEvent(block) {
   }
   reportError("stream", null);
   if (event === "live") acceptLive(payload);
-  else if (event === "changed") refreshStats();
+  else if (event === "changed") scheduleStats();
   else if (event === "error") reportError("live", new Error(payload.error || "ошибка потока"));
 }
 
-async function readStream(response) {
+function scheduleStats() {
+  if (document.hidden || live.changedTimer) return; // a hidden tab refreshes when it is shown again
+  live.changedTimer = setTimeout(() => { live.changedTimer = null; refreshStats(); }, CHANGED_DEBOUNCE_MS);
+}
+
+async function readStream(response, controller) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
+  let watchdog = null;
+  const arm = () => { clearTimeout(watchdog); watchdog = setTimeout(() => controller.abort(), STREAM_STALL_MS); };
+  arm();
   for (;;) {
     const { value, done } = await reader.read();
+    arm();
     if (done) return;
     buffer += value;
     let cut = buffer.indexOf("\n\n");
@@ -118,17 +135,39 @@ async function readStream(response) {
   }
 }
 
+function closeStream() {
+  if (live.abort) live.abort.abort();
+  live.abort = null;
+}
+
 // EventSource cannot send the token header, so the stream is read through fetch.
 async function openStream() {
-  if (!token) return;
+  if (!token || live.abort || document.hidden || live.stopped) return;
+  const controller = new AbortController();
+  live.abort = controller;
   try {
-    const response = await fetch(STREAM_PATH, { cache: "no-store", headers: { "X-Delegate-Token": token } });
+    const response = await fetch(STREAM_PATH, { cache: "no-store", signal: controller.signal,
+      headers: { "X-Delegate-Token": token } });
+    if (response.status === 401) live.stopped = true; // a restarted panel: only a new link helps
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     setStreaming(true);
-    await readStream(response);
+    await readStream(response, controller);
   } catch (err) {
-    // The polling fallback reports what is wrong (a restarted panel, a stopped server); retry quietly.
+    // The polling fallback reports what is wrong (a restarted panel, a stopped server).
   }
+  if (live.abort === controller) live.abort = null;
+  controller.abort();
   setStreaming(false);
+  if (!document.hidden) refreshLive();
   setTimeout(openStream, STREAM_RETRY_MS);
 }
+
+// A hidden tab holds no stream: four forgotten tabs would take every server slot.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    closeStream();
+    return;
+  }
+  refreshStats();
+  openStream();
+});

@@ -26,6 +26,7 @@ TOOLCHAIN_READ = (
     ".npm", ".local/share/pnpm", "Library/pnpm", ".m2/repository", ".gradle/caches", ".gradle/wrapper",
 )
 REPO_DEPENDENCY_DIRS = (".venv", "node_modules")  # e.g. `<repo>/.venv/bin/python -m pytest`
+DASHBOARD_PORT = 8765
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -41,8 +42,9 @@ def readable_paths(repo: Path) -> tuple[Path, ...]:
 
 
 def local_ports(backends: Iterable[Backend]) -> tuple[int, ...]:
-    """Cluster endpoints on this machine (llama-server, the LiteLLM gateway): tests must not reach them."""
-    ports = []
+    """Cluster endpoints on this machine (llama-server, the LiteLLM gateway) and the `delegate ui` port:
+    tests must not reach them. The dashboard token is printed where sandboxed code may read it."""
+    ports = [DASHBOARD_PORT]
     for backend in backends:
         parts = urlsplit(backend.base_url)
         if parts.hostname in LOCAL_HOSTS and parts.port:

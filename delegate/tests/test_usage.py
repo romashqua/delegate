@@ -1,3 +1,4 @@
+import pytest
 """Tests for localai.usage: result-JSON parsing of run logs, per-backend totals and the economy metric."""
 import json
 import time
@@ -225,3 +226,14 @@ def test_usage_report_prices_the_documented_log_example_at_opus_rates():
     assert report["economy"] == {
         "local_output_tokens": 1927, "local_opus_usd": 0.11, "claude_opus_usd": 0.11, "local_share": 0.5,
     }
+
+
+@pytest.mark.parametrize("raw", ["1" + "0" * 400, "1.7976931348623157e308", "-5"])
+def test_absurd_token_counts_count_as_zero(raw):
+    from localai.usage import parse_result_usage
+    line = ('{"type": "result", "usage": {"input_tokens": 10, "output_tokens": ' + raw + '}, "duration_api_ms": 1000}')
+
+    usage = parse_result_usage(line)
+
+    assert usage is not None and usage.output_tokens == 0 and usage.input_tokens == 10
+    assert usage.plus(usage).opus_usd() < 1

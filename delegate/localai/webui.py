@@ -29,10 +29,11 @@ from .backends import probe_all
 from .config import Backend, ClusterConfig
 from .errors import DelegateError, Interrupted
 from .ps import ps_report
+from .sandbox_policy import DASHBOARD_PORT
 from .stats import recent_runs, stats_report
 
 HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
+DEFAULT_PORT = DASHBOARD_PORT  # sandboxed test commands cannot reach it (sandbox_policy.local_ports)
 DEFAULT_SINCE_DAYS = 30
 MAX_SINCE_DAYS = 365
 MAX_RUNS = 500
@@ -130,7 +131,8 @@ def _handler(cfg: ClusterConfig, token: str, sampler: Sampler) -> type[BaseHTTPR
             self.wfile.write(body)
 
         def _json(self, status: HTTPStatus, payload: dict) -> None:
-            self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+            body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")  # NaN is not JSON
+            self._send(status, body, "application/json; charset=utf-8")
 
         def _origin_ok(self) -> bool:
             host_ok = self.headers.get("Host", "") in _allowed_hosts(self.server.server_address[1])

@@ -258,7 +258,7 @@ def test_local_ports_lists_only_this_machine():
                 Backend("nvidia", "http://127.0.0.1:4000", "g", Path("/k"), True, "/health/liveliness"),
                 Backend("lenovo", "http://localhost:8081", "l", Path("/k"), False, "/health")]
 
-    assert local_ports(backends) == (4000, 8081)
+    assert local_ports(backends) == (4000, 8081, 8765)  # 8765: delegate ui
 
 
 @darwin_only

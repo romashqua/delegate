@@ -363,7 +363,7 @@ function renderEconomy(stats) {
     kpi("Доля кластера", fmtPct(eco.local_share), "от всей работы в ценах Opus"));
   const headers = [{ label: "Кто" }, { label: "Вызовов", num: true }, { label: "Ввод", num: true },
     { label: "Из кеша", num: true }, { label: "Вывод", num: true }, { label: "Время API", num: true },
-    { label: "ток/с", num: true }];
+    { label: "вывод/с с чтением", num: true }];
   target.replaceChildren(kpis, table(headers, entries.map(([name, t]) => tokenRow(name, t))));
 }
 
@@ -610,9 +610,8 @@ function start() {
   legend(document.getElementById("legend-workers"), GROUPS.slice(0, 5));
   setupFilters();
   setStreaming(false);
-  refreshLive();
   refreshStats();
-  openStream();
+  openStream(); // its first event renders the nodes; on failure it falls back to refreshLive()
   setInterval(() => { if (!document.hidden && !live.streaming) refreshLive(); }, LIVE_REFRESH_MS);
   setInterval(() => { if (!document.hidden) refreshStats(); }, STATS_REFRESH_MS);
   let resizeTimer = null;

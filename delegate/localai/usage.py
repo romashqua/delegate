@@ -14,6 +14,7 @@ from .state import RunState, run_dir
 OPUS_USD_PER_MTOK = {"input": 4.0, "cache_creation": 5.0, "cache_read": 0.20, "output": 20.0}
 CLAUDE_KEY = "claude"
 MAX_LOG_BYTES = 1_000_000
+MAX_COUNT = 10**12  # above any real token count or duration; bigger values in a log are junk
 AUTO_SCOUT_LOG = "scout.log"  # the auto scout runs on mac or lenovo, not on Claude
 
 
@@ -49,10 +50,13 @@ class Usage:
 
 
 def _count(value: object) -> float:
-    """A finite non-negative JSON number, else 0: json.loads accepts NaN and Infinity, and int(inf) raises."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    """A JSON number in 0..MAX_COUNT, else 0: json.loads accepts NaN, Infinity and 400-digit integers,
+    and float math on those raises OverflowError or spreads inf into the economy."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
-    return max(value, 0)
+    if isinstance(value, int):
+        return value if 0 <= value <= MAX_COUNT else 0
+    return value if math.isfinite(value) and 0 <= value <= MAX_COUNT else 0
 
 
 def parse_result_usage(text: str) -> Usage | None:
