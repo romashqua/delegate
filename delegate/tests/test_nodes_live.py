@@ -202,7 +202,7 @@ def test_sampler_keeps_order_and_measures_speed(slots_server, tmp_path):
     backend = _backend("mac", slots_server.url, _key(tmp_path))
     slots_server.slots_payload = [{"id": 0, "n_ctx": 65536, "is_processing": True, "id_task": 1, "next_token": [{"n_decoded": 0}]}]
     other = _backend("lenovo", f"http://{_dead_host_port()}")
-    sampler = LiveSampler()
+    sampler = LiveSampler(min_window=0.1)
 
     first = sampler.sample([backend, other])
     time.sleep(0.2)
@@ -230,3 +230,85 @@ def test_sampler_failed_poll_does_not_erase_previous():
     assert views[0][0]["slots"][0]["tok_s"] is None      # прошлого образца ещё не было
     assert views[1][0]["ok"] is False
     assert views[2][0]["slots"][0]["tok_s"] == 10.0      # неудачный опрос не затёр первый
+
+
+@pytest.mark.parametrize("payload", [
+    [{"n_ctx": 8192}],                                   # no id: slots would collide on a default 0
+    [{"id": None}],
+    [{"id": "0"}],
+    [{"id": True}],
+    [{"id": 1.5}],
+    [{"id": -1}],
+    [{"id": 0}, {"id": 0}],                              # duplicate ids make speeds ambiguous
+    [{"id": 0, "n_ctx": "big"}],
+    [{"id": 0, "is_processing": "false"}],              # bool("false") would be True
+    [{"id": 0, "id_task": "7"}],
+])
+def test_parse_slots_rejects_malformed_fields_with_value_error(payload):
+    with pytest.raises(ValueError):
+        parse_slots(payload)
+
+
+def test_parse_slots_treats_negative_task_and_bogus_decoded_as_absent():
+    payload = [
+        {"id": 0, "id_task": -1, "next_token": [{"n_decoded": -5}]},
+        {"id": 1, "id_task": 3, "next_token": {"n_decoded": True}},
+    ]
+
+    slots = parse_slots(payload)
+
+    assert [(s.task, s.decoded) for s in slots] == [(None, 0), (3, 0)]
+
+
+def test_fetch_node_reports_malformed_slots_as_an_error_instead_of_raising(slots_server, tmp_path):
+    slots_server.slots_payload = [{"id": None, "n_ctx": 8192}]
+
+    sample = fetch_node(_backend("mac", slots_server.url, _key(tmp_path)))
+
+    assert not sample.ok and "id" in sample.error and sample.slots == ()
+
+
+def test_fetch_node_error_text_is_one_short_line_without_the_key(monkeypatch, tmp_path):
+    def leaky(url, *, headers, timeout):
+        raise ValueError(f"bad\nresponse for {headers['Authorization']} " + "x" * 500)
+
+    monkeypatch.setattr("localai.nodes_live.http_json", leaky)
+
+    sample = fetch_node(_backend("mac", "http://127.0.0.1:9", _key(tmp_path, "super-secret-key-xyz")))
+
+    assert not sample.ok
+    assert "super-secret-key-xyz" not in sample.error and "***" in sample.error
+    assert "\n" not in sample.error and len(sample.error) <= 120
+
+
+def _scripted_sampler(samples, min_window=1.0):
+    polls = iter(samples)
+    return LiveSampler(fetch=lambda b: next(polls), min_window=min_window), _backend("mac", "http://127.0.0.1:9")
+
+
+def test_sampler_keeps_the_newer_sample_when_a_slower_poll_returns_late():
+    sampler, backend = _scripted_sampler([
+        NodeSample("mac", 1002.0, True, None, (_slot(decoded=20),)),
+        NodeSample("mac", 1001.0, True, None, (_slot(decoded=10),)),   # a concurrent tab's poll, answered late
+        NodeSample("mac", 1004.0, True, None, (_slot(decoded=40),)),
+    ])
+
+    views = [sampler.sample([backend]) for _ in range(3)]
+
+    assert views[1][0]["slots"][0]["tok_s"] is None                    # older than the stored sample
+    assert views[2][0]["slots"][0]["tok_s"] == 10.0                    # (40 - 20) / (1004 - 1002)
+
+
+def test_sampler_measures_speed_over_at_least_min_window_when_tabs_poll_back_to_back():
+    sampler, backend = _scripted_sampler([
+        NodeSample("mac", 1000.0, True, None, (_slot(decoded=0),)),
+        NodeSample("mac", 1002.0, True, None, (_slot(decoded=20),)),
+        NodeSample("mac", 1002.05, True, None, (_slot(decoded=22),)),  # second tab, 50 ms later
+        NodeSample("mac", 1002.5, True, None, (_slot(decoded=25),)),
+    ])
+
+    views = [sampler.sample([backend]) for _ in range(4)]
+
+    assert views[1][0]["tok_s"] == 10.0
+    assert views[2][0]["tok_s"] == round(22 / 2.05, 1)                 # against 1000.0, not 2 tokens / 50 ms
+    assert views[3][0]["tok_s"] == 10.0                                # 25 / 2.5, still against 1000.0
