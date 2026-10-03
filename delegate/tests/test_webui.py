@@ -2,6 +2,7 @@ import http.client
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -311,3 +312,74 @@ def test_stream_slot_is_released_when_the_client_leaves(server):
         _read_events(response, 1)
         conn.close()
         time.sleep(0.15)  # the server notices the closed socket on its next write
+
+
+class _LlamaServer:
+    """A fake llama-server: /health answers to anyone, /slots only to the cluster key."""
+
+    def __init__(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                owner.paths.append(self.path)
+                authorized = self.headers.get("Authorization") == "Bearer local-secret-key"
+                if self.path == "/slots" and not authorized:
+                    self._reply(401, {"error": "no key"})
+                else:
+                    self._reply(200, owner.slots if self.path == "/slots" else {"status": "ok"})
+
+            def _reply(self, code, payload):
+                data = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.paths = []
+        self.slots = [{"id": 0, "n_ctx": 65536, "is_processing": True, "id_task": 7,
+                       "next_token": [{"n_decoded": 38}]}]
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    @property
+    def address(self):
+        return f"127.0.0.1:{self.httpd.server_address[1]}"
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    llama = _LlamaServer()
+    cfg = load_config(write_cluster_env(tmp_path, llama.address, nvidia="127.0.0.1:1"))
+    httpd = webui.build_server(cfg, 0, token=TOKEN)                   # the real LiveSampler
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+    llama.httpd.shutdown()
+    llama.httpd.server_close()
+
+
+def test_live_reads_real_slots_through_the_default_sampler(live_server):
+    response, body = _get(live_server, "/api/live")
+
+    nodes = {n["backend"]: n for n in json.loads(body)["nodes"]}
+    assert response.status == 200
+    assert nodes["mac"]["ok"] and nodes["mac"]["busy"] == 1
+    assert nodes["mac"]["slots"] == [{"id": 0, "n_ctx": 65536, "processing": True, "decoded": 38, "tok_s": None}]
+    assert nodes["nvidia"] == {"backend": "nvidia", "ok": False, "error": "облако: слотов нет", "busy": 0,
+                               "tok_s": 0.0, "slots": []}
+    assert "local-secret-key" not in body.decode()
+
+
+def test_stats_endpoint_carries_tokens_and_economy(server):
+    _save_run()
+
+    _, body = _get(server, "/api/stats?since=7")
+
+    report = json.loads(body)
+    assert report["tokens"] == {}
+    assert report["economy"]["local_share"] is None
