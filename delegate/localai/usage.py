@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from .state import RunState, run_dir
 OPUS_USD_PER_MTOK = {"input": 4.0, "cache_creation": 5.0, "cache_read": 0.20, "output": 20.0}
 CLAUDE_KEY = "claude"
 MAX_LOG_BYTES = 1_000_000
+AUTO_SCOUT_LOG = "scout.log"  # the auto scout runs on mac or lenovo, not on Claude
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,10 @@ class Usage:
 
 
 def _count(value: object) -> float:
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    """A finite non-negative JSON number, else 0: json.loads accepts NaN and Infinity, and int(inf) raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return 0
+    return max(value, 0)
 
 
 def parse_result_usage(text: str) -> Usage | None:
@@ -58,7 +63,7 @@ def parse_result_usage(text: str) -> Usage | None:
             continue
         try:
             payload = json.loads(stripped)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: absurdly nested JSON in stderr noise
             continue
         if not isinstance(payload, dict) or payload.get("type") != "result" or not isinstance(payload.get("usage"), dict):
             continue
@@ -100,8 +105,9 @@ def _run_backend(name: str, run: RunState) -> str | None:
     return None
 
 
-def _merge(result: dict[str, Usage], key: str, usage: Usage) -> None:
-    result[key] = usage if key not in result else result[key].plus(usage)
+def _merge(totals: dict[str, Usage], key: str, usage: Usage) -> dict[str, Usage]:
+    """A new mapping with usage added under key."""
+    return {**totals, key: totals.get(key, Usage()).plus(usage)}
 
 
 def run_usage(run: RunState) -> dict[str, Usage]:
@@ -114,21 +120,33 @@ def run_usage(run: RunState) -> dict[str, Usage]:
             continue
         usage = _file_usage(path)
         if usage is not None:
-            _merge(result, key, usage)
+            result = _merge(result, key, usage)
     return result
 
 
-def auto_usage(auto: AutoState) -> Usage:
-    """Every non-test log of an auto run was made by Claude, so one Usage covers them all."""
+def _auto_logs(auto: AutoState) -> list[Path]:
     logs = run_dir(auto.auto_id) / "logs"
+    return sorted(logs.glob("*.log")) if logs.is_dir() else []
+
+
+def auto_usage(auto: AutoState) -> Usage:
+    """Claude's share of an auto run: every log but the tests and the scout, which ran on a local node."""
     total = Usage()
-    for path in sorted(logs.glob("*.log")) if logs.is_dir() else ():
-        if path.name == "tests.log" or path.name.startswith("tests-"):
+    for path in _auto_logs(auto):
+        if path.name in ("tests.log", AUTO_SCOUT_LOG) or path.name.startswith("tests-"):
             continue
         usage = _file_usage(path)
         if usage is not None:
             total = total.plus(usage)
     return total
+
+
+def _auto_scout_usage(auto: AutoState) -> tuple[str, Usage] | None:
+    """(local backend, usage) of the auto run's scout; None when no scout ran or it left no result."""
+    if auto.scout is None or not auto.scout.backend:
+        return None
+    usage = _file_usage(run_dir(auto.auto_id) / "logs" / AUTO_SCOUT_LOG)  # missing file reads as ""
+    return None if usage is None else (auto.scout.backend, usage)
 
 
 def _backend_entry(usage: Usage) -> dict:
@@ -140,16 +158,24 @@ def _backend_entry(usage: Usage) -> dict:
     }
 
 
-def usage_report(runs: Iterable[RunState], autos: Iterable[AutoState]) -> dict:
-    """`tokens` per backend (plus CLAUDE_KEY) and the `economy` comparison against Opus 5.5 list prices."""
+def _grouped(runs: Iterable[RunState], autos: Iterable[AutoState]) -> dict[str, Usage]:
     grouped: dict[str, Usage] = {}
     for run in runs:
         for key, usage in run_usage(run).items():
-            _merge(grouped, key, usage)
+            grouped = _merge(grouped, key, usage)
     for auto in autos:
         usage = auto_usage(auto)
         if usage.calls:
-            _merge(grouped, CLAUDE_KEY, usage)
+            grouped = _merge(grouped, CLAUDE_KEY, usage)
+        scout = _auto_scout_usage(auto)
+        if scout is not None:
+            grouped = _merge(grouped, *scout)
+    return grouped
+
+
+def usage_report(runs: Iterable[RunState], autos: Iterable[AutoState]) -> dict:
+    """`tokens` per backend (plus CLAUDE_KEY) and the `economy` comparison against Opus 5.5 list prices."""
+    grouped = _grouped(runs, autos)
     local = Usage()
     for key, usage in grouped.items():
         if key != CLAUDE_KEY:

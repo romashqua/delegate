@@ -30,17 +30,18 @@ def _run(index, worker=None, scout=None):
     run_id = f"20261002-12{index:04d}-abcdef"
     request = RunRequest("/repo", "spec", ("a.py",), (), "t", "big", "auto", "auto", 1, "session", "session", 60)
     save_state(RunState(
-        run_id, request, "b", "/wt", "base", "main", "head", "g",
-        Target(worker, "m") if worker else None, None, (), None, (), (), (), "done", "ok", None,
-        NOW - 100, NOW, scout,
+        run_id=run_id, request=request, branch="b", worktree="/wt", base_commit="base", base_ref="main",
+        head="head", gitfile="g", worker=Target(worker, "m") if worker else None, reviewer=None, notes=(),
+        session_id=None, questions=(), rounds=(), read_hashes=(), baseline=(), phase="done", status="ok",
+        error=None, arbiter=None, started_at=NOW - 100, ended_at=NOW, scout=scout,
     ))
     return run_id
 
 
-def _auto(index):
+def _auto(index, scout=None):
     auto_id = f"auto-20261002-13{index:04d}-abcdef"
     save_auto(AutoState(auto_id, "/repo", "goal", None, "b", "/wt", "base", "main", (), "done", "ok", None, "",
-                        None, "", (), None, NOW - 10, NOW))
+                        None, "", (), scout, NOW - 10, NOW))
     return auto_id
 
 
@@ -160,5 +161,67 @@ def test_usage_plus_and_opus_usd():
     assert a.plus(b) == Usage(1_000_001, 1_000_001, 1_000_001, 1_000_001, 1.5, 3)
     assert Usage().plus(Usage()) == Usage()
     assert a.opus_usd() == 4.0 + 5.0 + 0.2 + 20.0  # one million tokens at list prices
-    assert round(Usage(output=1).opus_usd(), 4) == 20.0 / 1e6
+    assert Usage(output_tokens=1).opus_usd() == 0.0  # $0.00002: below the 4-digit rounding the spec asks for
+    assert Usage(output_tokens=50).opus_usd() == 0.001
     assert Usage().opus_usd() == 0.0
+
+
+def test_parse_result_usage_treats_nan_infinity_and_negative_counts_as_zero():
+    line = ('{"type":"result","duration_api_ms":Infinity,"usage":{"input_tokens":NaN,'
+            '"cache_creation_input_tokens":-Infinity,"cache_read_input_tokens":-5,"output_tokens":true}}')
+
+    usage = parse_result_usage(_log(line))
+
+    assert usage == Usage(0, 0, 0, 0, 0.0, 1)
+
+
+def test_parse_result_usage_skips_a_pathologically_nested_line():
+    nested = '{"a":' * 50_000 + "1" + "}" * 50_000
+
+    usage = parse_result_usage(_log(_result_line(output=3) + "\n" + nested))
+
+    assert usage == Usage(0, 0, 0, 3, 0.0, 1)
+
+
+def test_run_usage_reads_only_the_tail_of_a_huge_log():
+    early = _run(1, worker="mac")
+    _write_log(early, "worker-0.log", _result_line(output=5), extra="x" * 1_100_000)
+    late = _run(2, worker="mac")
+    _write_log(late, "worker-0.log", "y" * 2_000_000 + "\n" + _result_line(output=7, duration_ms=1000))
+
+    assert run_usage(_state(early)) == {}
+    assert run_usage(_state(late)) == {"mac": Usage(0, 0, 0, 7, 1.0, 1)}
+
+
+def test_usage_report_counts_the_auto_scout_log_for_its_local_backend():
+    auto_id = _auto(1, scout=ScoutView("mac", "m", 12.0, True, None))
+    _write_log(auto_id, "scout.log", _result_line(100, 0, 0, 50, 5000))
+    _write_log(auto_id, "plan.log", _result_line(200, 0, 0, 20, 2000))
+
+    report = usage_report([], [_auto_state(auto_id)])
+
+    assert auto_usage(_auto_state(auto_id)) == Usage(200, 0, 0, 20, 2.0, 1)
+    assert report["backends"]["mac"]["output"] == 50 and report["backends"][CLAUDE_KEY]["output"] == 20
+    assert report["economy"]["local_output_tokens"] == 50
+
+
+def test_usage_report_skips_an_auto_scout_log_without_a_scout_backend():
+    auto_id = _auto(1, scout=ScoutView("", "", 0.0, False, "нет живого mac или lenovo для разведки"))
+    _write_log(auto_id, "scout.log", _result_line(100, 0, 0, 50, 5000))
+
+    assert usage_report([], [_auto_state(auto_id)])["backends"] == {}
+
+
+def test_usage_report_prices_the_documented_log_example_at_opus_rates():
+    run_id = _run(1, worker="lenovo")
+    _write_log(run_id, "worker-0.log", _result_line(14718, 0, 83336, 1927, 406076))
+    _write_log(run_id, "arbiter.log", _result_line(14718, 0, 83336, 1927, 406076))
+
+    report = usage_report([_state(run_id)], [])
+
+    # 14718 * $4 + 83336 * $0.20 + 1927 * $20 per million = $0.1140792
+    assert Usage(14718, 0, 83336, 1927).opus_usd() == 0.1141
+    assert report["backends"]["lenovo"]["tok_s"] == 4.7 and report["backends"]["lenovo"]["api_s"] == 406.1
+    assert report["economy"] == {
+        "local_output_tokens": 1927, "local_opus_usd": 0.11, "claude_opus_usd": 0.11, "local_share": 0.5,
+    }
