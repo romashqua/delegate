@@ -40,7 +40,6 @@ with open(HERE / "fake_claude.lock", "w") as lock:
     with open(HERE / "fake_claude.calls.jsonl", "a") as log:
         log.write(json.dumps({{"role": role, "argv": args, "cwd": os.getcwd(), "env": dict(os.environ),
                               "stdin": prompt, "step": index}}) + "\\n")
-time.sleep(step.get("sleep", 0))
 for rel, content in step.get("write", {{}}).items():
     path = pathlib.Path(rel)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,10 +48,12 @@ for rel in step.get("delete", []):
     pathlib.Path(rel).unlink()
 for rel, target in step.get("symlink", {{}}).items():
     os.symlink(target, rel)
+time.sleep(step.get("sleep", 0))  # after the edits: a worker killed at the limit keeps them
 if "raw" in step:
     print(step["raw"])
     sys.exit(step.get("exit", 0))
-sid = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
+sid = next((args[args.index(flag) + 1] for flag in ("--resume", "--session-id") if flag in args),
+           str(uuid.uuid4()))
 is_error = step.get("is_error", False)
 print(json.dumps({{"type": "result", "subtype": "error_during_execution" if is_error else "success",
                   "is_error": is_error, "result": step.get("result", "done"), "session_id": sid, "num_turns": 1}}))

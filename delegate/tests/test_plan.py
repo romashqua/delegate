@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from localai.plan import PlanError, parse_plan
+from localai.plan import MAX_TASKS, PlanError, parse_plan
 
 
 def _task(task_id, deps=(), **overrides):
@@ -44,7 +44,7 @@ def test_optional_fields_default():
         [_task("a", scope="a.py")],
         [_task("a", spec="")],
         [_task("a", test=5)],
-        [_task(f"t{i}") for i in range(9)],
+        [_task(f"t{i}") for i in range(MAX_TASKS + 1)],
     ],
 )
 def test_invalid_plans_are_rejected(tasks):

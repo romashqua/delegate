@@ -20,7 +20,7 @@ from .scope_rules import Scope
 from .scout import scout_brief, scout_enabled
 from .selection import CLOUD_REFUSED, choose_reviewer, worker_candidates
 from .slots import SlotTimeout, Ticket, capacity, hold_slot
-from .stages import call_worker
+from .stages import call_worker, start_session
 from .state import RunRequest, RunState, load_state, new_run_id, run_dir, run_lock, save_state
 from .workspace import assign_roles, create_run, open_context, stub_state
 
@@ -69,8 +69,9 @@ def _work(cfg: ClusterConfig, state: RunState, probes: Mapping[str, Probe], clou
         with hold_slot(capacity(cfg.backends, "worker"), names, "worker", ticket) as name:
             reviewer, review_notes = choose_reviewer(probes, request.reviewer, probes[name], cloud_on)
             state = assign_roles(state, probes[name], reviewer, _busy_note(names, name) + review_notes)
+            state = start_session(state)
             ctx = open_context(cfg, state, env)
-            reply = call_worker(ctx, state, worker_task(state.run_id, request.spec, brief), "worker-0")
+            reply = call_worker(ctx, state, worker_task(state.run_id, request.spec, brief), "worker-0", new_session=True)
             state, status, error = drive(ctx, state, reply)
     except SlotTimeout as exc:
         return finish(replace(state, notes=(*state.notes, str(exc))), "cluster_down")

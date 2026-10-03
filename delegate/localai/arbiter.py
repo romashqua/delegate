@@ -32,7 +32,9 @@ def _prompt(state: RunState) -> str:
     diff = gitops.diff(Path(state.worktree), state.base_commit, state.head, MAX_DIFF_CHARS)
     issues = current.review.issues if current and current.review else ()
     tests = tests_summary(current) if current else "not run"
-    return arbiter_task(state.request.spec, state.request.scope, diff, tests, issues)
+    workers = [r for r in state.rounds if r.by == "worker"]
+    stopped = bool(workers) and workers[-1].worker_timed_out
+    return arbiter_task(state.request.spec, state.request.scope, diff, tests, issues, stopped)
 
 
 def arbitrate(ctx: RunContext, state: RunState) -> tuple[RunState, str]:

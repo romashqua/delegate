@@ -7,10 +7,10 @@ from dataclasses import replace
 from .arbiter import arbitrate
 from .claude_cli import ClaudeReply, extract_question
 from .errors import DelegateError
-from .outcome import ARBITRABLE, final_status, needs_fix
+from .outcome import ARBITRABLE, can_continue, final_status, needs_fix
 from .prompts import worker_feedback
 from .questions import handle_question
-from .stages import call_worker, finish_round
+from .stages import call_worker, continue_worker, finish_round
 from .state import RunState, load_state, save_state
 from .workspace import RunContext
 
@@ -32,7 +32,9 @@ def fail(run_id: str, message: str) -> RunState | None:
 
 
 def drive(ctx: RunContext, state: RunState, reply: ClaudeReply) -> tuple[RunState, str, str | None]:
-    """Worker rounds until done; returns the state, the pre-arbiter status and an error text."""
+    """Worker rounds until done; returns the state, the pre-arbiter status and an error text.
+    A worker stopped at the time limit continues its session (outcome.MAX_CONTINUATIONS times); the
+    stopped round is tested but not reviewed, the continuation rechecks the branch tip."""
     while True:
         state = replace(state, session_id=reply.session_id or state.session_id)
         question = extract_question(reply.text) if reply.ok else None
@@ -42,7 +44,12 @@ def drive(ctx: RunContext, state: RunState, reply: ClaudeReply) -> tuple[RunStat
                 return step.state, step.stop, None
             state, reply = step.state, step.reply
             continue
-        state, round_ = finish_round(ctx, state, reply, by="worker")
+        resumed = bool(state.rounds) and state.rounds[-1].worker_timed_out  # also after `delegate answer`
+        more = reply.timed_out and can_continue(state)
+        state, round_ = finish_round(ctx, state, reply, by="worker", review=not more, recheck=resumed)
+        if more and round_.commit and not round_.violations:  # no progress (a hung backend): stop here
+            state, reply = continue_worker(ctx, state, round_)
+            continue
         if not needs_fix(state, round_):
             break
         reply = call_worker(ctx, state, worker_feedback(round_), f"worker-{len(state.rounds)}")

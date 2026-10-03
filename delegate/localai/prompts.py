@@ -73,6 +73,17 @@ def worker_feedback(round_: Round) -> str:
     )
 
 
+def worker_continue(spec: str, round_: Round) -> str:
+    """Self-contained: it also starts a fresh session when the stopped one cannot be resumed."""
+    return (
+        "The pipeline stopped your previous turn at its time limit. Your edits so far are committed.\n"
+        f"Tests on them: {tests_summary(round_)}\n\n"
+        "Continue, do not start over: read the files in scope to see what is done, finish the rest of the "
+        "specification and run the acceptance tests. Work in small steps and edit files early.\n\n"
+        f"## Specification\n{spec}\n"
+    )
+
+
 ARCHITECT_ANSWER_SYSTEM = (
     "You are the architect of a delegated coding task. A worker asks you a question. Answer decisively "
     "in at most 150 words: give the decision, not a survey of options. If the spec does not cover it, "
@@ -96,9 +107,14 @@ ARBITER_SYSTEM = (
 )
 
 
-def arbiter_task(spec: str, scope: tuple[str, ...], diff: str, tests: str, issues: tuple[str, ...]) -> str:
+def arbiter_task(spec: str, scope: tuple[str, ...], diff: str, tests: str, issues: tuple[str, ...],
+                 stopped: bool = False) -> str:
+    warning = ("The worker was stopped at its time limit and may not have finished. Check every item of the "
+               "specification against the diff, not only what the tests cover; approve only complete work.\n\n"
+               if stopped else "")
     return (
         "Arbitrate this delegated task (local-ai).\n\n"
+        f"{warning}"
         f"## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n"
         f"## Tests\n{tests}\n\n## Reviewer issues\n{_bullets(issues)}\n\n"
         f"## Diff against the base\n```diff\n{diff}\n```\n"
@@ -123,12 +139,16 @@ def fence(text: str, marker: str) -> str:
 
 
 def takeover_task(spec: str, scope: tuple[str, ...], read: tuple[str, ...], failure: str, tests: str | None,
-                  marker: str) -> str:
+                  marker: str, partial_diff: str | None = None) -> str:
     retry = (f"## Tests failed after your previous attempt (it is in the worktree)\n{fence(tests, marker)}\n\n"
              if tests else "")
+    start = ("## Cluster's partial work, already in the worktree (stopped at its time limit)\n"
+             "Finish it. Check every changed file against the specification: keep what is correct, fix the "
+             "rest, and revert or empty anything the specification does not need. Nobody reviews this "
+             f"diff after you.\n{fence(partial_diff, marker)}\n\n" if partial_diff is not None else "")
     return (
         "Take over this delegated task (local-ai).\n\n"
-        f"## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n## Context files\n{_bullets(read)}\n\n"
+        f"{start}## Specification\n{spec}\n\n## Allowed scope\n{_bullets(scope)}\n\n## Context files\n{_bullets(read)}\n\n"
         f"## Why the cluster attempt failed\n{fence(failure, marker)}\n\n{retry}"
     )
 
@@ -145,6 +165,10 @@ def ask_task(question: str) -> str:
 
 PLAN_SYSTEM = (
     "You are the architect. Split the goal into small delegated coding tasks for cheaper worker models. "
+    "The workers are local models that generate about 6-8 tokens per second, so size every task to fit "
+    "about 30 minutes of their work: one module of at most ~150 new lines plus its tests. Split anything "
+    "larger into tasks chained with depends_on. Each spec must be self-contained: exact file paths, "
+    "function signatures, behaviour, edge cases and the acceptance test. "
     "Read the code as needed, but answer with one JSON object only."
 )
 

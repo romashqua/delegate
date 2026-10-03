@@ -347,14 +347,6 @@ def test_arbiter_approval_with_red_tests_needs_a_human(repo, cluster, fake_backe
     assert report["status"] == "needs_human"
 
 
-def test_worker_timeout_is_reported(repo, cluster, fake_backend, fake_claude):
-    fake_claude.program(worker=[{"sleep": 30}])
-
-    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=2)
-
-    assert report["status"] == "error" and "таймаут" in report["error"]
-
-
 def test_state_records_what_stats_need(repo, cluster, fake_backend, fake_claude):
     fake_claude.program(worker=[GOOD])
 
@@ -367,13 +359,9 @@ def test_state_records_what_stats_need(repo, cluster, fake_backend, fake_claude)
     assert saved.rounds[0].review.verdict == "ok"
 
 
-@pytest.mark.parametrize("step", [
-    {"write": {"calc.py": GOOD_BODY}, "sleep": 30},
-    {"write": {"calc.py": GOOD_BODY}, "is_error": True, "exit": 1},
-])
-def test_worker_failure_after_edits_is_never_ok(repo, cluster, fake_backend, fake_claude, step):
-    """Regression (review M2): a worker killed mid-edit ended ok when tests and review passed."""
-    fake_claude.program(worker=[step])
+def test_worker_failure_after_edits_is_never_ok(repo, cluster, fake_backend, fake_claude):
+    """Regression (review M2): a worker that failed mid-edit ended ok when tests and review passed."""
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY}, "is_error": True, "exit": 1}])
 
     _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3)
 
@@ -399,3 +387,97 @@ def test_files_changed_by_the_tests_are_reported(repo, cluster, fake_backend, fa
 
     assert report["rounds"][0]["test_changes"] == ["calc.py", "generated.txt"]
     assert report["status"] == "unverified"
+
+
+SLOW_GOOD = {"write": {"calc.py": GOOD_BODY}, "sleep": 30}
+
+
+def _flag(call, flag):
+    argv = call["argv"]
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+def _reviews(*backends):
+    return sum(len(b.posts()) for b in backends)
+
+
+def test_timed_out_worker_resumes_its_session_and_finishes(repo, cluster, fake_backend, fake_claude):
+    mac, lenovo = fake_backend(OK_REVIEW), fake_backend(OK_REVIEW)
+    fake_claude.program(worker=[SLOW_GOOD, {"result": "finished the rest"}])
+
+    _, report = _start(cluster(mac, lenovo), repo, timeout_s=3)
+
+    first, second = fake_claude.calls("worker")
+    assert report["status"] == "ok", report
+    assert _flag(first, "--session-id") and _flag(second, "--resume") == _flag(first, "--session-id")
+    assert "time limit" in second["stdin"] and "Implement add" in second["stdin"]
+    assert _reviews(mac, lenovo) == 1  # the half-done round is not sent to review
+    assert report["rounds"][0]["worker_timed_out"] is True
+
+
+def test_continuation_without_new_edits_rechecks_and_fixes_red_tests(repo, cluster, fake_backend, fake_claude):
+    slow_bad = {"write": {"calc.py": BAD_BODY}, "sleep": 30}
+    fake_claude.program(worker=[slow_bad, {"result": "all done"}, GOOD])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3)
+
+    assert report["status"] == "ok", report
+    assert [r["tests_passed"] for r in report["rounds"]] == [False, False, True]
+    assert len(fake_claude.calls("worker")) == 3  # timeout, continuation, one fix round
+
+
+def test_failed_resume_falls_back_to_a_fresh_session(repo, cluster, fake_backend, fake_claude):
+    fake_claude.program(worker=[SLOW_GOOD, {"is_error": True, "exit": 1, "result": "No conversation found"},
+                                {"result": "checked, done"}])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3)
+
+    first, resumed, fresh = fake_claude.calls("worker")
+    assert report["status"] == "ok", report
+    assert _flag(resumed, "--resume") == _flag(first, "--session-id")
+    assert _flag(fresh, "--session-id") not in (None, _flag(first, "--session-id"))
+    assert "Implement add" in fresh["stdin"]
+
+
+def test_worker_out_of_continuations_goes_to_the_arbiter(repo, cluster, fake_backend, fake_claude, monkeypatch):
+    from localai import outcome
+    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 1)
+    fake_claude.program(worker=[SLOW_GOOD, {"sleep": 30}], claude=[{"result": "VERDICT: approve - complete"}])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3, arbiter="claude")
+
+    arbiter, = fake_claude.calls("claude")
+    assert len(fake_claude.calls("worker")) == 2
+    assert report["status"] == "ok", report
+    assert "stopped at its time limit" in arbiter["stdin"]
+
+
+def test_stopped_worker_without_tests_is_never_unverified(repo, cluster, fake_backend, fake_claude, monkeypatch):
+    from localai import outcome
+    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 0)
+    fake_claude.program(worker=[SLOW_GOOD])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3, test=None)
+
+    assert report["status"] == "timed_out", report
+
+
+def test_worker_out_of_continuations_without_arbiter_is_timed_out(repo, cluster, fake_backend, fake_claude,
+                                                                  monkeypatch):
+    from localai import outcome
+    monkeypatch.setattr(outcome, "MAX_CONTINUATIONS", 1)
+    fake_claude.program(worker=[SLOW_GOOD, {"sleep": 30}])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=3)
+
+    assert report["status"] == "timed_out", report
+
+
+def test_stopped_worker_without_progress_is_not_continued(repo, cluster, fake_backend, fake_claude):
+    """A hung backend must not hold the node for (1 + MAX_CONTINUATIONS) time limits."""
+    fake_claude.program(worker=[{"sleep": 30}, {"sleep": 30}])
+
+    _, report = _start(cluster(fake_backend(), fake_backend()), repo, timeout_s=2)
+
+    assert report["status"] == "error" and "таймаут" in report["error"]
+    assert len(fake_claude.calls("worker")) == 1
