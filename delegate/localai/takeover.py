@@ -43,8 +43,16 @@ def failure_summary(failed: RunState) -> str:
     return "\n".join(lines)[-MAX_FAILURE_CHARS:]
 
 
+def resume_point(failed: RunState, base: str) -> str:
+    """Claude finishes the cluster's committed work instead of redoing it. A run that ever left the scope
+    or the git rules starts clean from `base`."""
+    if any(r.violations for r in failed.rounds) or effective_round(failed) is None:
+        return base
+    return failed.head
+
+
 def _attempts(cfg: ClusterConfig, state: RunState, failure: str, may_call: Callable[[], bool],
-              env: Mapping[str, str]) -> RunState:
+              env: Mapping[str, str], partial: bool) -> RunState:
     request, wt = state.request, Path(state.worktree)
     scope = Scope(request.scope, request.read, request.artifacts)
     settings = write_settings(run_dir(state.run_id) / "takeover-settings.json", takeover_settings(wt, scope))
@@ -56,7 +64,7 @@ def _attempts(cfg: ClusterConfig, state: RunState, failure: str, may_call: Calla
         if attempt and not may_call():
             state = replace(state, notes=(*state.notes, "бюджет Claude исчерпан: повторная попытка не запущена"))
             break
-        prompt = takeover_task(request.spec, request.scope, request.read, failure, tests, marker)
+        prompt = takeover_task(request.spec, request.scope, request.read, failure, tests, marker, partial)
         reply = run_claude(argv, architect_env(ctx.env), wt, prompt, request.timeout_s,
                            ctx.run_dir / "logs" / f"takeover-{attempt}.log")
         state, round_ = finish_round(ctx, state, reply, by="claude", force_tests=True, review=False)
@@ -74,9 +82,12 @@ def takeover_run(cfg: ClusterConfig, request: RunRequest, scope: Scope, env: Map
     """The caller has already paid for the first attempt; `may_call` pays for each further one."""
     claude_request = replace(request, worker="claude", reviewer="none", fix_rounds=0, arbiter="session")
     run_id = new_run_id()
-    note = f"Claude подхватил задачу после {failed.run_id} ({failed.status})"
+    start = resume_point(failed, base)
+    partial = start != base
+    note = (f"Claude подхватил задачу после {failed.run_id} ({failed.status})"
+            + (", продолжая её ветку" if partial else ""))
     with run_lock(run_id):
-        state = create_safely(run_id, claude_request, scope, (note,), base, copy_read=False)
+        state = create_safely(run_id, claude_request, scope, (note,), start, copy_read=False)
         state = replace(state, worker=CLAUDE_TARGET)
         save_state(state)
-        return guarded(run_id, lambda: _attempts(cfg, state, failure_summary(failed), may_call, env))
+        return guarded(run_id, lambda: _attempts(cfg, state, failure_summary(failed), may_call, env, partial))

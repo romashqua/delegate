@@ -71,6 +71,8 @@ class Round:
     review: Review | None
     seconds: float
     test_changes: tuple[str, ...] = ()  # paths the test run itself created or changed
+    worker_timed_out: bool = False  # stopped at the time limit; its session may be continued
+    rechecked: bool = False  # no new commit, but tests and review ran again on the branch tip
 
 
 @dataclass(frozen=True)

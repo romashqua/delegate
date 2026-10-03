@@ -75,6 +75,7 @@ class ClaudeReply:
     text: str
     error: str | None
     seconds: float
+    timed_out: bool = False  # killed at the time limit: a worker session can be resumed
 
 
 def find_claude(configured: str | None) -> str:
@@ -95,10 +96,15 @@ def _isolation(settings: Path, tools: str, system_prompt: str) -> list[str]:
 
 
 def worker_argv(claude_bin: str, settings: Path, system_prompt: str, tools: str = WORKER_TOOLS,
-                resume: str | None = None, persist: bool = True) -> list[str]:
-    if resume is not None and not SESSION_ID.fullmatch(resume):
-        raise DelegateError(f"недопустимый session_id: {resume!r}")
-    extra = (["--resume", resume] if resume else []) + ([] if persist else ["--no-session-persistence"])
+                resume: str | None = None, persist: bool = True, session_id: str | None = None) -> list[str]:
+    """`session_id` names a new session up front, so a worker killed at the time limit can be resumed."""
+    for value in (resume, session_id):
+        if value is not None and not SESSION_ID.fullmatch(value):
+            raise DelegateError(f"недопустимый session_id: {value!r}")
+    if resume and session_id:
+        raise DelegateError("нельзя одновременно продолжать и начинать сессию")
+    extra = ((["--resume", resume] if resume else []) + (["--session-id", session_id] if session_id else [])
+             + ([] if persist else ["--no-session-persistence"]))
     return [claude_bin, "-p", "--output-format", "json", *_isolation(settings, tools, system_prompt), *extra]
 
 
@@ -142,13 +148,13 @@ def _find_payload(stdout: str) -> dict | None:
     return None
 
 
-def _failure(error: str, seconds: float, session_id: str | None = None) -> ClaudeReply:
-    return ClaudeReply(False, session_id, "", error[:MAX_ERROR_CHARS], seconds)
+def _failure(error: str, seconds: float, session_id: str | None = None, timed_out: bool = False) -> ClaudeReply:
+    return ClaudeReply(False, session_id, "", error[:MAX_ERROR_CHARS], seconds, timed_out)
 
 
 def parse_reply(result: CommandResult, seconds: float) -> ClaudeReply:
     if result.timed_out:
-        return _failure("таймаут claude -p", seconds)
+        return _failure("таймаут claude -p", seconds, timed_out=True)
     data = _find_payload(result.stdout)
     if data is None:
         return _failure(f"claude -p вернул не JSON (код {result.exit_code}): {result.tail(5)}", seconds)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from . import gitops
 from .claude_cli import ClaudeReply, run_claude, worker_argv, worker_env
 from .errors import DelegateError
 from .paths import tmp_dir
-from .prompts import tests_summary, worker_system
+from .prompts import tests_summary, worker_continue, worker_system
 from .review import Review, cross_review
 from .sandbox import SandboxSpec, TestOutcome, run_tests
 from .sandbox_policy import local_ports, tool_env
@@ -23,16 +24,39 @@ from .workspace import RunContext
 MAX_DIFF_CHARS = 60_000
 
 
-def call_worker(ctx: RunContext, state: RunState, prompt: str, label: str) -> ClaudeReply:
+def call_worker(ctx: RunContext, state: RunState, prompt: str, label: str, new_session: bool = False) -> ClaudeReply:
+    """`new_session`: start the session named by state.session_id instead of resuming it."""
     if ctx.worker is None or ctx.worker_key is None:
         raise DelegateError(f"у запуска {state.run_id} нет исполнителя на кластере")
     request = state.request
     system = worker_system(request.scope, request.read, request.test)
-    argv = worker_argv(ctx.claude_bin, ctx.settings, system, resume=state.session_id)
+    if new_session:
+        argv = worker_argv(ctx.claude_bin, ctx.settings, system, session_id=state.session_id)
+    else:
+        argv = worker_argv(ctx.claude_bin, ctx.settings, system, resume=state.session_id)
     tools = tool_env(tmp_dir(state.run_id))
     env = worker_env(ctx.env, ctx.worker, ctx.worker_key, ctx.config_dir, request.timeout_s, tools)
     log = ctx.run_dir / "logs" / f"{label}.log"
     return run_claude(argv, env, Path(state.worktree), prompt, request.timeout_s, log)
+
+
+def start_session(state: RunState) -> RunState:
+    """Name the worker session before the first call: a worker killed at the time limit returns no id."""
+    started = replace(state, session_id=str(uuid.uuid4()))
+    save_state(started)
+    return started
+
+
+def continue_worker(ctx: RunContext, state: RunState, round_: Round) -> tuple[RunState, ClaudeReply]:
+    """Resume a worker stopped at the time limit. A session that cannot be resumed (killed mid-write)
+    is replaced by a fresh one: the prompt repeats the spec and the edits are already committed."""
+    prompt = worker_continue(state.request.spec, round_)
+    label = f"worker-c{len(state.rounds)}"
+    reply = call_worker(ctx, state, prompt, label)
+    if reply.ok or reply.timed_out:
+        return state, reply
+    fresh = start_session(state)
+    return fresh, call_worker(ctx, fresh, prompt, f"{label}-new", new_session=True)
 
 
 def _integrity(state: RunState) -> tuple[str, ...]:
@@ -80,10 +104,13 @@ def _stopped(state: RunState, round_: Round) -> tuple[RunState, Round]:
 
 
 def finish_round(ctx: RunContext, state: RunState, reply: ClaudeReply, by: str, force_tests: bool = False,
-                 review: bool = True) -> tuple[RunState, Round]:
+                 review: bool = True, recheck: bool = False) -> tuple[RunState, Round]:
+    """`recheck`: test and review the branch tip even when this round committed nothing (a continuation
+    that found the work done). `review=False` skips the review of a round that will be continued."""
     started = time.monotonic()
     wt = Path(state.worktree)
-    blank = Round(len(state.rounds), by, reply.ok, reply.error, (), (), (), None, None, "", None, None, reply.seconds)
+    blank = Round(len(state.rounds), by, reply.ok, reply.error, (), (), (), None, None, "", None, None, reply.seconds,
+                  worker_timed_out=reply.timed_out)
     violations = _integrity(state)
     if violations:
         return _stopped(state, replace(blank, violations=violations))
@@ -92,16 +119,18 @@ def finish_round(ctx: RunContext, state: RunState, reply: ClaudeReply, by: str, 
         return _stopped(state, replace(blank, violations=check.violations))
     commit = gitops.commit_paths(wt, check.changed, f"local-ai {state.run_id}: {by} round {blank.index}")
     head = commit or state.head
+    rechecked = recheck and not commit and head != state.base_commit
+    checked = bool(commit) or rechecked
     before_tests = snapshot(wt, ctx.scope.artifacts)
-    tests = _tests(ctx, state, blank.index) if state.request.test and (commit or force_tests) else None
+    tests = _tests(ctx, state, blank.index) if state.request.test and (checked or force_tests) else None
     after_tests = snapshot(wt, ctx.scope.artifacts) if tests else before_tests
     round_ = replace(
         blank, changed=check.changed, ignored=check.ignored, commit=commit,
         tests_passed=tests.passed if tests else None,
         test_tail=tests.tail if tests and not tests.passed else "", test_error=tests.error if tests else None,
-        test_changes=_diff_keys(before_tests, after_tests),
+        test_changes=_diff_keys(before_tests, after_tests), rechecked=rechecked,
     )
-    if review and commit:
+    if review and checked:
         round_ = replace(round_, review=_review(ctx, state, head, round_))
     round_ = replace(round_, seconds=round(reply.seconds + time.monotonic() - started, 1))
     # Test by-products become the next baseline (they are reported in test_changes, not blamed on the worker).

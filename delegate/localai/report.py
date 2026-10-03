@@ -18,6 +18,8 @@ NEXT = {
                        "затем delegate merge {id}",
     "tests_failed": "Тесты не прошли (test_tail): уточни спецификацию и запусти заново или доделай в {wt}; "
                     "отказаться — delegate clean {id}",
+    "timed_out": "Исполнитель не уложился во время даже с продолжениями; тесты и ревью на ветке прошли. "
+                 "Прочитай git diff {base}...{branch} целиком, затем delegate merge {id}",
     "no_changes": "Исполнитель ничего не изменил: уточни спецификацию или сделай сам; delegate clean {id}",
     "scope_violation": "Исполнитель вышел за --scope (outside_scope): ничего не мержи, разберись в {wt}, "
                        "затем delegate clean {id}",
@@ -35,6 +37,8 @@ def _round_view(round_: Round) -> dict:
         "index": round_.index,
         "by": round_.by,
         "worker_ok": round_.worker_ok,
+        "worker_timed_out": round_.worker_timed_out,
+        "rechecked": round_.rechecked,
         "changed": list(round_.changed),
         "ignored": list(round_.ignored),
         "violations": list(round_.violations),

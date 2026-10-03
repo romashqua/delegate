@@ -292,3 +292,29 @@ def test_a_truncated_final_diff_needs_a_human(repo, cfg, fake_claude, monkeypatc
 
     assert report["status"] == "needs_human"
     assert any("обрезан" in note for note in report["notes"])
+
+
+def test_takeover_continues_from_the_cluster_partial_work(repo, cfg, fake_claude):
+    bad = {"write": {"calc.py": BAD_ADD}, "result": "implemented"}
+    _program(fake_claude, [bad, bad],
+             [{"match": "Take over", "write": {"calc.py": GOOD_BODY}, "result": "DONE - fixed the sign"}])
+
+    _, report = _run(cfg, repo)
+
+    task = report["tasks"][0]
+    local, taken = load_state(task["run_id"]), load_state(task["escalated"])
+    assert report["status"] == "ok", report
+    assert taken.base_commit == local.head != local.base_commit
+    assert "partial work" in _takeover_calls(fake_claude)[0]["stdin"]
+
+
+def test_takeover_after_a_scope_violation_starts_clean(repo, cfg, fake_claude):
+    _program(fake_claude, [{"write": {"calc.py": GOOD_BODY, "README.md": "hijack\n"}, "result": "done"}],
+             [{"match": "Take over", "write": {"calc.py": GOOD_BODY}, "result": "DONE - implemented"}])
+
+    _, report = _run(cfg, repo)
+
+    task = report["tasks"][0]
+    local, taken = load_state(task["run_id"]), load_state(task["escalated"])
+    assert taken.base_commit == local.base_commit
+    assert "partial work" not in _takeover_calls(fake_claude)[0]["stdin"]

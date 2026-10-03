@@ -8,7 +8,7 @@ import threading
 
 from .state import RunState
 
-DEFAULT_BUDGET = 12
+DEFAULT_BUDGET = 20  # plan + final review + an arbiter or a takeover per task
 FINAL_REVIEW_RESERVE = 1
 
 

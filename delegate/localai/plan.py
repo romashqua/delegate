@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .jsonscan import json_objects
 
-MAX_TASKS = 8
+MAX_TASKS = 12
 MAX_PATHS = 50
 MAX_SPEC_CHARS = 20_000
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
