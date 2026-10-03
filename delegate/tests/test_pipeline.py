@@ -48,15 +48,15 @@ def _start(cfg, repo, **overrides):
 
 
 def test_happy_path_commits_on_run_branch_and_leaves_main_untouched(repo, cluster, fake_backend, fake_claude):
-    mac, lenovo = fake_backend(OK_REVIEW), fake_backend()
+    mac, lenovo = fake_backend(), fake_backend(OK_REVIEW)
     fake_claude.program(worker=[GOOD])
 
     state, report = _start(cluster(mac, lenovo), repo)
 
     assert report["status"] == "ok"
     assert report["worker"] == {"backend": "mac", "model": "qwen3.8-27b"}
-    assert report["reviewer"] == {"backend": "mac", "model": "qwen3.8-27b"}
-    assert any("та же модель" in n for n in report["notes"])
+    assert report["reviewer"]["backend"] == "lenovo"
+    assert not any("та же модель" in n for n in report["notes"])
     assert report["changed_files"] == ["calc.py"]
     assert report["review"] == {"verdict": "ok", "issues": []}
     assert report["branch"] == f"local-ai/{state.run_id}" and "delegate merge" in report["next"]
@@ -64,7 +64,7 @@ def test_happy_path_commits_on_run_branch_and_leaves_main_untouched(repo, cluste
     assert "NotImplementedError" in (repo / "calc.py").read_text()
     author = git(repo, "log", "-1", "--format=%an", report["branch"]).strip()
     assert author == "local-ai"
-    assert len(mac.posts()) == 1 and lenovo.posts() == []
+    assert mac.posts() == [] and len(lenovo.posts()) == 1
     assert "scout" not in report and fake_claude.calls("scout") == []
 
 
@@ -114,7 +114,7 @@ def test_tests_still_failing_after_rounds(repo, cluster, fake_backend, fake_clau
 def test_reviewer_objection_becomes_review_concerns(repo, cluster, fake_backend, fake_claude):
     fake_claude.program(worker=[GOOD, GOOD])
 
-    _, report = _start(cluster(fake_backend(FIX), fake_backend()), repo)
+    _, report = _start(cluster(fake_backend(), fake_backend(FIX)), repo)
 
     assert report["status"] == "review_concerns"
     assert report["review"]["issues"] == ["calc.py: handle floats"]
@@ -126,7 +126,7 @@ def test_unparseable_or_failed_review_is_unreviewed_not_ok(repo, cluster, fake_b
     """Regression (HANDOFF MEDIUM 7)."""
     fake_claude.program(worker=[GOOD])
 
-    _, report = _start(cluster(fake_backend(reply), fake_backend()), repo)
+    _, report = _start(cluster(fake_backend(), fake_backend(reply)), repo)
 
     assert report["status"] == "unreviewed"
 
@@ -355,7 +355,7 @@ def test_state_records_what_stats_need(repo, cluster, fake_backend, fake_claude)
 
     assert saved.phase == "done" and saved.status == "ok"
     assert saved.started_at <= saved.ended_at
-    assert saved.worker.backend == "mac" and saved.reviewer.backend == "mac"
+    assert saved.worker.backend == "mac" and saved.reviewer.backend == "lenovo"
     assert saved.rounds[0].review.verdict == "ok"
 
 

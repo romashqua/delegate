@@ -2,7 +2,8 @@
 
 Big tasks go to one pool {nvidia, lenovo} (nvidia only in a cloud-on repo); the slot scheduler
 (slots.py) gives the task to whichever member is idle, nvidia first when both are. The two review
-each other (GLM <-> Qwen), mac is the fallback reviewer and reviews small tasks. Scouts and `ask`
+each other (GLM <-> Qwen); small tasks written by mac are reviewed by lenovo, and mac reviews
+only as the fallback (its own code too, in a separate slot, when nobody else is alive). Scouts and `ask`
 stay local (mac, then lenovo) so nvidia's 40 RPM go to real work only.
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ from .errors import DelegateError
 
 WORKER_ORDER = {"big": ("nvidia", "lenovo"), "small": ("mac", "lenovo")}
 BIG_FALLBACK = ("mac",)  # only when no member of the big pool is alive
-REVIEWER_ORDER = {"nvidia": ("lenovo", "mac"), "lenovo": ("nvidia", "mac"), "mac": ("mac",)}
+REVIEWER_ORDER = {"nvidia": ("lenovo", "mac"), "lenovo": ("nvidia", "mac"), "mac": ("lenovo", "mac")}
 LOCAL_ORDER = ("mac", "lenovo")  # scouts and `ask --backend auto`
 CLOUD_REFUSED = "облако не разрешено в этом репозитории: {name} недоступен, пока пользователь не выполнит delegate cloud on"
 
