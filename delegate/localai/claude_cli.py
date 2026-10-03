@@ -36,7 +36,9 @@ READ_TOOLS = "Read,Glob,Grep"
 ARBITER_TOOLS = "Read,Edit,Glob,Grep"
 TAKEOVER_TOOLS = "Read,Edit,Write,Glob,Grep"  # creates files, never runs commands
 ARCHITECT_MODEL = "opus"
-ARCHITECT_EFFORT = "max"
+ARCHITECT_EFFORT = "max"  # takeover: Claude writes the code itself
+JUDGE_EFFORT = "high"  # plan, answers, arbiter, final review: at max one plan cost 46k output tokens
+EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 QUESTION = re.compile(r"ASK_ARCHITECT[*_`]*\s*:[*_`]*\s*(.*?)[\s*_`]*$")
 MODEL_VARS = (
@@ -125,8 +127,11 @@ def worker_env(source: Mapping[str, str], backend: Backend, key: str, config_dir
     return allowlisted_env(source, extra)
 
 
-def architect_argv(claude_bin: str, settings: Path, system_prompt: str, tools: str) -> list[str]:
-    model = ["--model", ARCHITECT_MODEL, "--effort", ARCHITECT_EFFORT, "--no-session-persistence"]
+def architect_argv(claude_bin: str, settings: Path, system_prompt: str, tools: str,
+                   effort: str = ARCHITECT_EFFORT) -> list[str]:
+    if effort not in EFFORTS:
+        raise DelegateError(f"недопустимый effort: {effort!r}")
+    model = ["--model", ARCHITECT_MODEL, "--effort", effort, "--no-session-persistence"]
     return [claude_bin, "-p", "--output-format", "json", *_isolation(settings, tools, system_prompt), *model]
 
 

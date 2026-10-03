@@ -85,7 +85,7 @@ def _start(cfg: ClusterConfig, store: GoalStore, goal: Goal, env: Mapping[str, s
     auto_id = new_auto_id()
     store.save(replace(goal, auto_id=auto_id))
     return hooks.run(cfg, Path(goal.repo), goal.text, goal.test, MAX_PARALLEL, TIMEOUT_S, env,
-                     budget=goal.budget, auto_id=auto_id)
+                     budget=goal.budget, auto_id=auto_id, direct=goal.direct)
 
 
 def run_goal(cfg: ClusterConfig, store: GoalStore, goal: Goal, env: Mapping[str, str], hooks: Hooks) -> Goal:

@@ -18,6 +18,7 @@ from typing import Callable, Iterator
 from .budget import DEFAULT_BUDGET
 from .codec import decode
 from .errors import DelegateError
+from .plan import DirectTask, PlanError, check_direct
 from .procs import write_private
 
 GOAL_ID = re.compile(r"^g-\d{8}-\d{6}-[0-9a-f]{6}$")
@@ -47,6 +48,7 @@ class Goal:
     result: str | None = None
     resumes: int = 0
     error: str | None = None
+    direct: DirectTask | None = None  # the goal is one ready task: no scout, plan or final review
 
 
 def pid_alive(pid: int) -> bool:
@@ -73,6 +75,15 @@ def _validated(repo: Path, text: str, test: str | None, budget: int) -> tuple[st
     return str(root), body, (test.strip() or None) if test else None
 
 
+def _checked_direct(direct: DirectTask | None) -> DirectTask | None:
+    if direct is None:
+        return None
+    try:
+        return check_direct(direct)
+    except PlanError as exc:
+        raise GoalError(str(exc)) from exc
+
+
 class GoalStore:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -93,12 +104,13 @@ class GoalStore:
         return self.root / f"{goal_id}.json"
 
     def add(self, repo: Path, text: str, test: str | None = None, budget: int = DEFAULT_BUDGET,
-            now: float | None = None) -> Goal:
+            now: float | None = None, direct: DirectTask | None = None) -> Goal:
         repo_path, body, test_cmd = _validated(repo, text, test, budget)
+        shape = _checked_direct(direct)
         created = time.time() if now is None else now
         goal_id = f"g-{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}-{secrets.token_hex(3)}"
         with self._locked():
-            return self.save(Goal(goal_id, repo_path, body, test_cmd, budget, "queued", created))
+            return self.save(Goal(goal_id, repo_path, body, test_cmd, budget, "queued", created, direct=shape))
 
     def get(self, goal_id: str) -> Goal:
         path = self._path(goal_id)

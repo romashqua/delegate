@@ -49,6 +49,13 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
     run.set_defaults(handler=commands.cmd_run)
 
 
+def _direct_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--scope", nargs="+", default=[],
+                        help="цель — готовая задача: файлы, которые можно менять (без разведки и плана)")
+    parser.add_argument("--read", nargs="*", default=[], help="файлы-контекст прямой задачи (только с --scope)")
+    parser.add_argument("--size", choices=("big", "small"), help="размер прямой задачи (по умолчанию small)")
+
+
 def _add_others(sub: argparse._SubParsersAction) -> None:
     sub.add_parser("status", help="бэкенды, слоты, облако, инструменты").set_defaults(handler=commands.cmd_status)
     sub.add_parser("ps", help="активные и ждущие запуски кластера").set_defaults(handler=commands.cmd_ps)
@@ -70,6 +77,7 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     auto.add_argument("--max-parallel", type=int, default=4)
     auto.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     auto.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="вызовов Claude на цель (1-100)")
+    _direct_args(auto)
     auto.set_defaults(handler=commands.cmd_auto)
     resume = sub.add_parser("resume", help="продолжить прерванный автономный запуск")
     resume.add_argument("auto_id")
@@ -81,6 +89,7 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     add.add_argument("--goal", required=True, help="файл с формулировкой цели")
     add.add_argument("--test")
     add.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help="вызовов Claude на цель (1-100)")
+    _direct_args(add)
     add.set_defaults(handler=commands.cmd_queue_add)
     queue.add_parser("ls", help="все цели").set_defaults(handler=commands.cmd_queue_ls)
     rm = queue.add_parser("rm", help="снять цель из очереди")

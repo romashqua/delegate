@@ -18,8 +18,9 @@ from .errors import DelegateError
 from .goals import MAX_BUDGET, GoalStore
 from .housekeeping import clean_done, clean_run, merge_run
 from .outcome import OK_STATUSES
-from .pipeline import answer_run, start_run
 from .paths import goals_dir
+from .pipeline import answer_run, start_run
+from .plan import DirectTask
 from .ps import occupancy, ps_report
 from .report import build_auto_report, build_report
 from .sandbox import sandbox_kind
@@ -99,6 +100,17 @@ def cmd_ask(args: argparse.Namespace) -> Result:
     return report, EXIT_OK if report["status"] == "ok" else EXIT_ACT
 
 
+def _direct(args: argparse.Namespace, repo: Path) -> DirectTask | None:
+    """--scope makes the goal one ready task. Paths resolve from the current directory, as in `delegate
+    run`, and are checked now rather than overnight; --read or --size alone would do nothing: refused."""
+    if not args.scope:
+        if args.read or args.size:
+            raise DelegateError("--read и --size работают только с --scope: укажи, какие файлы задача может менять")
+        return None
+    scope = build_scope(repo, Path.cwd(), args.scope, args.read, gitops.repo_artifacts(repo))
+    return DirectTask(scope.entries, scope.read, args.size or "small")
+
+
 def cmd_auto(args: argparse.Namespace) -> Result:
     cfg, repo = _config(args), gitops.repo_root(Path.cwd())
     if not 1 <= args.max_parallel <= MAX_PARALLEL:
@@ -107,7 +119,7 @@ def cmd_auto(args: argparse.Namespace) -> Result:
         raise DelegateError(f"--budget: от 1 до {MAX_BUDGET} вызовов Claude")
     goal = _read_text(args.goal, "--goal")
     state = run_auto(cfg, repo, goal, _test_cmd(args.test), args.max_parallel, _timeout(args.timeout), dict(os.environ),
-                     budget=args.budget)
+                     budget=args.budget, direct=_direct(args, repo))
     report = build_auto_report(state)
     return report, _exit_for(report["status"])
 
@@ -188,7 +200,8 @@ def cmd_ui(args: argparse.Namespace) -> Result:
 
 def cmd_queue_add(args: argparse.Namespace) -> Result:
     repo = gitops.repo_root(Path.cwd())
-    goal = GoalStore(goals_dir()).add(repo, _read_text(args.goal, "--goal"), _test_cmd(args.test), args.budget)
+    goal = GoalStore(goals_dir()).add(repo, _read_text(args.goal, "--goal"), _test_cmd(args.test), args.budget,
+                                      direct=_direct(args, repo))
     return {"status": "ok", "goal": asdict(goal)}, EXIT_OK
 
 
