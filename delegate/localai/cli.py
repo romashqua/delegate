@@ -56,6 +56,15 @@ def _direct_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--size", choices=("big", "small"), help="размер прямой задачи (по умолчанию small)")
 
 
+def _add_bench(sub: argparse._SubParsersAction) -> None:
+    bench = sub.add_parser("bench", help="замер скорости локальных узлов одним и тем же запросом с кодом")
+    bench.add_argument("--node", action="append", help="мерить только этот узел (можно повторять)")
+    bench.add_argument("--gen", type=int, default=256, help="токенов генерации в запросе (16-2048)")
+    bench.add_argument("--runs", type=int, default=2, help="запросов на узел, в отчёте медиана (1-5)")
+    bench.add_argument("--force", action="store_true", help="мерить и узел, занятый задачами delegate")
+    bench.set_defaults(handler=commands.cmd_bench)
+
+
 def _add_others(sub: argparse._SubParsersAction) -> None:
     sub.add_parser("status", help="бэкенды, слоты, облако, инструменты").set_defaults(handler=commands.cmd_status)
     sub.add_parser("ps", help="активные и ждущие запуски кластера").set_defaults(handler=commands.cmd_ps)
@@ -114,6 +123,7 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     turns.add_argument("--log", required=True, help="файл лога узла")
     turns.add_argument("--top", type=int, default=5, help="сколько самых долгих ходов показать")
     turns.set_defaults(handler=commands.cmd_turns)
+    _add_bench(sub)
     ui = sub.add_parser("ui", help="локальная веб-панель: статистика, узлы, запуски")
     ui.add_argument("--port", type=int, default=webui.DEFAULT_PORT)
     ui.add_argument("--no-open", action="store_true", help="не открывать браузер")

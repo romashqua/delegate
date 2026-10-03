@@ -12,8 +12,9 @@ from .ask import run_ask
 from .auto import MAX_PARALLEL, resume_auto, run_auto
 from .autopilot import autopilot
 from .backends import probe_all
+from .bench import BENCH_TIMEOUT_S, bench_node
 from .claude_cli import find_claude
-from .config import ClusterConfig, load_config
+from .config import Backend, ClusterConfig, load_config, load_key
 from .errors import DelegateError
 from .goals import MAX_BUDGET, GoalStore
 from .housekeeping import clean_done, clean_run, merge_run
@@ -35,6 +36,7 @@ MAX_TEXT_BYTES = 200_000
 MAX_TEST_CHARS = 2000
 MAX_ANSWER_CHARS = 10_000
 MAX_TIMEOUT_S = 4 * 3600
+BENCH_BUSY = "узел занят задачами delegate: замер исказит и их, и себя (--force — всё равно мерить)"
 
 Result = tuple[dict, int]
 
@@ -200,6 +202,36 @@ def cmd_turns(args: argparse.Namespace) -> Result:
     except OSError as exc:
         raise DelegateError(f"--log {args.log}: не читается ({exc})") from exc
     return {"status": "ok", "log": args.log, **turns_report(text, top)}, EXIT_OK
+
+
+def _bench_nodes(cfg: ClusterConfig, names: list[str] | None) -> list[Backend]:
+    """Local nodes in config order; with --node only the named ones."""
+    local = [b for b in cfg.backends if not b.cloud]
+    known = [b.name for b in local]
+    unknown = [name for name in names or () if name not in known]
+    if unknown:
+        raise DelegateError(f"--node {unknown[0]}: такого локального узла нет (есть: {', '.join(known)})")
+    return [b for b in local if not names or b.name in names]
+
+
+def _bench_or_skip(backend: Backend, slots: dict, args: argparse.Namespace) -> dict:
+    if not args.force and any(slots[backend.name][role]["busy"] > 0 for role in ("worker", "review")):
+        return {"node": backend.name, "model": backend.model, "skipped": BENCH_BUSY}
+    return bench_node(backend, load_key(backend.key_file), args.gen, args.runs, BENCH_TIMEOUT_S)
+
+
+def cmd_bench(args: argparse.Namespace) -> Result:
+    if not 16 <= args.gen <= 2048:
+        raise DelegateError("--gen: от 16 до 2048 токенов")
+    if not 1 <= args.runs <= 5:
+        raise DelegateError("--runs: от 1 до 5 запросов на узел")
+    cfg = _config(args)
+    nodes = _bench_nodes(cfg, args.node)
+    slots = occupancy(cfg).summary(cfg.backends)
+    results = [_bench_or_skip(backend, slots, args) for backend in nodes]
+    measured = any("gen_tps" in result for result in results)
+    report = {"status": "ok" if measured else "error", "gen": args.gen, "runs": args.runs, "nodes": results}
+    return report, EXIT_OK if measured else EXIT_ACT
 
 
 def cmd_stats(args: argparse.Namespace) -> Result:
