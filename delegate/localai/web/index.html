@@ -24,6 +24,7 @@
       <label>Репозиторий
         <select id="repo"><option value="">все</option></select>
       </label>
+      <span id="mode" class="mode"></span>
       <span id="updated" class="muted" aria-live="polite"></span>
     </div>
   </header>
@@ -40,6 +41,11 @@
     <section aria-labelledby="h-period">
       <h2 id="h-period">За период</h2>
       <div id="kpis" class="kpis"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-economy">
+      <h3 id="h-economy">Токены и экономия</h3>
+      <div id="economy"></div>
     </section>
 
     <section class="card" aria-labelledby="h-daily">
@@ -80,6 +86,7 @@
   </main>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="live.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

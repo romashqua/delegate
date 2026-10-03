@@ -2,6 +2,7 @@ import http.client
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -14,10 +15,20 @@ from localai.state import RunRequest, RunState, Target, save_state
 TOKEN = "t" * 43
 
 
+class FakeSampler:
+    def __init__(self):
+        self.calls = 0
+
+    def sample(self, backends):
+        self.calls += 1
+        return [{"backend": b.name, "ok": True, "error": None, "busy": 0, "tok_s": 1.5, "slots": []} for b in backends]
+
+
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, monkeypatch):
+    monkeypatch.setattr(webui.webstream, "STREAM_INTERVAL_S", 0.05)
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1", "127.0.0.1:2"))
-    httpd = webui.build_server(cfg, 0, token=TOKEN)
+    httpd = webui.build_server(cfg, 0, token=TOKEN, sampler=FakeSampler())
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield httpd
@@ -55,8 +66,8 @@ def test_index_and_assets_are_served_with_strict_csp(server):
     assert response.getheader("Content-Type") == "text/html; charset=utf-8"
     assert "default-src 'self'" in response.getheader("Content-Security-Policy")
     assert response.getheader("X-Content-Type-Options") == "nosniff"
-    assert b'src="app.js"' in body
-    for path, kind in (("/app.js", "text/javascript"), ("/app.css", "text/css")):
+    assert b'src="app.js"' in body and b'src="live.js"' in body
+    for path, kind in (("/app.js", "text/javascript"), ("/live.js", "text/javascript"), ("/app.css", "text/css")):
         asset, _ = _get(server, path)
         assert asset.status == 200 and asset.getheader("Content-Type").startswith(kind)
 
@@ -129,7 +140,7 @@ def test_busy_port_is_a_delegate_error(server, tmp_path):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
 
     with pytest.raises(webui.DelegateError, match="порт"):
-        webui.build_server(cfg, server.server_address[1])
+        webui.build_server(cfg, server.server_address[1], sampler=FakeSampler())
 
 
 def test_internal_error_is_json_500_and_server_keeps_serving(server, monkeypatch):
@@ -192,7 +203,7 @@ def test_own_page_and_typed_url_are_allowed(server, site):
 
 def test_build_server_generates_a_random_token_when_none_given(tmp_path):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
-    first, second = webui.build_server(cfg, 0), webui.build_server(cfg, 0)
+    first, second = webui.build_server(cfg, 0, sampler=FakeSampler()), webui.build_server(cfg, 0, sampler=FakeSampler())
     try:
         assert len(first.token) >= 40 and first.token != second.token
     finally:
@@ -202,7 +213,7 @@ def test_build_server_generates_a_random_token_when_none_given(tmp_path):
 
 def test_bare_host_is_accepted_only_on_port_80(tmp_path, server):
     cfg = load_config(write_cluster_env(tmp_path, "127.0.0.1:1"))
-    handler = webui._handler(cfg, TOKEN)
+    handler = webui._handler(cfg, TOKEN, FakeSampler())
 
     assert webui._allowed_hosts(80) == {"127.0.0.1:80", "localhost:80", "127.0.0.1", "localhost"}
     assert "127.0.0.1" not in webui._allowed_hosts(8765)
@@ -228,3 +239,147 @@ def test_live_reports_are_serialised(server, monkeypatch):
         thread.join()
 
     assert overlaps == [0, 0, 0]
+
+
+def _open_stream(server, token=TOKEN):
+    port = server.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Host": f"127.0.0.1:{port}"}
+    if token is not None:
+        headers["X-Delegate-Token"] = token
+    conn.request("GET", "/api/stream", headers=headers)
+    return conn, conn.getresponse()
+
+
+def _read_events(response, count):
+    events = []
+    while len(events) < count:
+        frame = b""
+        while not frame.endswith(b"\n\n"):
+            frame += response.fp.readline()
+        lines = dict(line.split(": ", 1) for line in frame.decode().splitlines() if ": " in line)
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_live_includes_node_samples(server):
+    _, body = _get(server, "/api/live")
+
+    assert [n["backend"] for n in json.loads(body)["nodes"]] == ["mac", "lenovo"]
+
+
+def test_stream_pushes_live_snapshots_and_a_changed_event(server):
+    conn, response = _open_stream(server)
+    try:
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "text/event-stream; charset=utf-8"
+        first = _read_events(response, 2)
+        _save_run()
+        later = _read_events(response, 4)
+    finally:
+        conn.close()
+
+    assert [name for name, _ in first] == ["live", "live"]
+    assert first[0][1]["nodes"][0]["tok_s"] == 1.5 and "runs" in first[0][1]
+    assert "changed" in [name for name, _ in later]
+
+
+def test_stream_requires_the_token(server):
+    conn, response = _open_stream(server, token="wrong")
+    conn.close()
+
+    assert response.status == 401
+
+
+def test_stream_count_is_capped(server, monkeypatch):
+    opened = [_open_stream(server) for _ in range(webui.webstream.MAX_STREAMS)]
+    try:
+        for _, response in opened:
+            _read_events(response, 1)
+        extra_conn, extra = _open_stream(server)
+        extra_conn.close()
+    finally:
+        for conn, _ in opened:
+            conn.close()
+
+    assert extra.status == 429
+
+
+def test_stream_slot_is_released_when_the_client_leaves(server):
+    for _ in range(webui.webstream.MAX_STREAMS + 2):
+        conn, response = _open_stream(server)
+        assert response.status == 200
+        _read_events(response, 1)
+        conn.close()
+        time.sleep(0.15)  # the server notices the closed socket on its next write
+
+
+class _LlamaServer:
+    """A fake llama-server: /health answers to anyone, /slots only to the cluster key."""
+
+    def __init__(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                owner.paths.append(self.path)
+                authorized = self.headers.get("Authorization") == "Bearer local-secret-key"
+                if self.path == "/slots" and not authorized:
+                    self._reply(401, {"error": "no key"})
+                else:
+                    self._reply(200, owner.slots if self.path == "/slots" else {"status": "ok"})
+
+            def _reply(self, code, payload):
+                data = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.paths = []
+        self.slots = [{"id": 0, "n_ctx": 65536, "is_processing": True, "id_task": 7,
+                       "next_token": [{"n_decoded": 38}]}]
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    @property
+    def address(self):
+        return f"127.0.0.1:{self.httpd.server_address[1]}"
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    llama = _LlamaServer()
+    cfg = load_config(write_cluster_env(tmp_path, llama.address, nvidia="127.0.0.1:1"))
+    httpd = webui.build_server(cfg, 0, token=TOKEN)                   # the real LiveSampler
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+    llama.httpd.shutdown()
+    llama.httpd.server_close()
+
+
+def test_live_reads_real_slots_through_the_default_sampler(live_server):
+    response, body = _get(live_server, "/api/live")
+
+    nodes = {n["backend"]: n for n in json.loads(body)["nodes"]}
+    assert response.status == 200
+    assert nodes["mac"]["ok"] and nodes["mac"]["busy"] == 1
+    assert nodes["mac"]["slots"] == [{"id": 0, "n_ctx": 65536, "processing": True, "decoded": 38, "tok_s": None}]
+    assert nodes["nvidia"] == {"backend": "nvidia", "ok": False, "error": "облако: слотов нет", "busy": 0,
+                               "tok_s": 0.0, "slots": []}
+    assert "local-secret-key" not in body.decode()
+
+
+def test_stats_endpoint_carries_tokens_and_economy(server):
+    _save_run()
+
+    _, body = _get(server, "/api/stats?since=7")
+
+    report = json.loads(body)
+    assert report["tokens"] == {}
+    assert report["economy"]["local_share"] is None

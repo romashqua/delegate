@@ -3,9 +3,9 @@ import time
 
 from localai.auto_state import AutoState, save_auto
 from localai.paths import ask_log
-from localai.procs import append_private
+from localai.procs import append_private, write_private
 from localai.review import Review
-from localai.state import QA, Round, RunRequest, RunState, ScoutView, Target, save_state
+from localai.state import QA, Round, RunRequest, RunState, ScoutView, Target, run_dir, save_state
 from localai.stats import recent_runs, spec_title, stats_report
 
 NOW = time.time()
@@ -173,3 +173,55 @@ def test_unfinished_run_held_by_a_live_process_is_running():
         report = stats_report(since_days=30, repo=None)
 
     assert report["workers"]["mac"]["statuses"] == {"running": 1}
+
+
+def _usage_log(run_id, name, input_tokens, output_tokens, duration_ms):
+    usage = {"input_tokens": input_tokens, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+             "output_tokens": output_tokens}
+    line = json.dumps({"type": "result", "duration_api_ms": duration_ms, "usage": usage})
+    write_private(run_dir(run_id) / "logs" / name, f"$ claude -p\n[exit 0]\n{line}\n")
+
+
+def test_stats_report_adds_tokens_and_economy_for_runs_and_autos_of_the_window():
+    _run(1, "lenovo", "ok", 10)
+    _usage_log("20261002-120001-abcdef", "worker-0.log", 1000, 2000, 40000)
+    _usage_log("20261002-120001-abcdef", "arbiter.log", 3000, 500, 10000)
+    _auto(1, "ok")
+    _usage_log("auto-20261002-130001-abcdef", "plan.log", 0, 500, 5000)
+    _run(2, "mac", "ok", 10, age_days=40)                             # outside the 30-day window
+    _usage_log("20261002-120002-abcdef", "worker-0.log", 9999, 9999, 1000)
+
+    report = stats_report(since_days=30, repo=None)
+
+    assert report["tokens"] == {
+        "claude": {"calls": 2, "input": 3000, "cache_creation": 0, "cache_read": 0, "output": 1000,
+                   "api_s": 15.0, "tok_s": 66.7},
+        "lenovo": {"calls": 1, "input": 1000, "cache_creation": 0, "cache_read": 0, "output": 2000,
+                   "api_s": 40.0, "tok_s": 50.0},
+    }
+    # local: 1000 * $4 + 2000 * $20 per million = $0.044; Claude: 3000 * $4 + 1000 * $20 = $0.032
+    assert report["economy"] == {
+        "local_output_tokens": 2000, "local_opus_usd": 0.04, "claude_opus_usd": 0.03, "local_share": 0.579,
+    }
+    assert report["workers"]["lenovo"]["runs"] == 1                  # the existing sections are untouched
+
+
+def test_stats_report_tokens_follow_the_repo_filter():
+    _run(1, "mac", "ok", 10, repo="/repo")
+    _usage_log("20261002-120001-abcdef", "worker-0.log", 0, 100, 1000)
+    _run(2, "mac", "ok", 10, repo="/other")
+    _usage_log("20261002-120002-abcdef", "worker-0.log", 0, 700, 1000)
+
+    report = stats_report(since_days=30, repo="/repo")
+
+    assert report["tokens"]["mac"]["output"] == 100 and report["economy"]["local_output_tokens"] == 100
+
+
+def test_stats_report_without_logs_has_empty_tokens_and_no_local_share():
+    _run(1, "mac", "ok", 10)
+
+    report = stats_report(since_days=30, repo=None, with_daily=True)
+
+    assert report["tokens"] == {}
+    assert report["economy"] == {"local_output_tokens": 0, "local_opus_usd": 0.0, "claude_opus_usd": 0.0,
+                                 "local_share": None}
