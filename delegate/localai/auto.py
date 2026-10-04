@@ -26,7 +26,7 @@ from .plan import MAX_TASKS, DirectTask, PlanError, PlannedTask, direct_plan, pa
 from .procs import write_private
 from .prompts import FINAL_REVIEW_SYSTEM, PLAN_SYSTEM, final_review_task, plan_task, scout_task
 from .sandbox import SandboxSpec, TestOutcome, run_tests
-from .sandbox_policy import local_ports
+from .sandbox_policy import blocked_ports
 from .scout import scout_brief
 from .stages import MAX_DIFF_CHARS
 from .state import ArbiterView, load_state, new_run_id, run_dir, run_lock
@@ -137,8 +137,11 @@ def _final(cfg: ClusterConfig, state: AutoState, timeout_s: int, env: Mapping[st
     tests = None
     if state.test:
         repo = Path(state.repo)
-        box = SandboxSpec(wt, gitops.common_dir(repo), tmp_dir(state.auto_id), repo, local_ports(cfg.backends))
-        tests = run_tests(state.test, box, timeout_s, folder / "logs" / "tests.log")
+        try:
+            box = SandboxSpec(wt, gitops.common_dir(repo), tmp_dir(state.auto_id), repo, blocked_ports(cfg.backends))
+            tests = run_tests(state.test, box, timeout_s, folder / "logs" / "tests.log")
+        except DelegateError as exc:  # the listener scan failed: no tests rather than tests with open ports
+            tests = TestOutcome(None, None, "", str(exc))
     tests_text = "not run" if tests is None else ("passed" if tests.passed else f"failed:\n```\n{tests.tail}\n```")
     diff = gitops.diff(wt, state.base_commit, gitops.rev_parse(wt), MAX_DIFF_CHARS)
     view = _final_view(cfg, state, diff, tests_text, timeout_s, env, budget)

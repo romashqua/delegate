@@ -68,13 +68,20 @@ def _base(permissions: dict) -> dict:
     return {"disableAllHooks": True, "autoMemoryEnabled": False, "permissions": permissions}
 
 
-def worker_settings(wt: Path, git_dir: Path, scope: Scope, tmp: Path, repo: Path) -> dict:
-    """tmp holds the tool caches (sandbox_policy.tool_env), so it is writable and readable for Bash."""
+def worker_settings(wt: Path, git_dir: Path, scope: Scope, tmp: Path, repo: Path,
+                    test_wrapper: Path | None = None) -> dict:
+    """tmp holds the tool caches (sandbox_policy.tool_env), so it is writable and readable for Bash.
+    test_wrapper (worker_test.py) is the one command that leaves this sandbox: matched as exact text, so
+    arguments, prefixes and compound commands stay sandboxed, and it runs the tests in delegate's own sandbox."""
     base = _real(wt)
     deny = [f"Edit(/{base}/{path})" for path in scope.read]
     deny_write = [_real(git_dir), f"{base}/.git", *(f"{base}/{path}" for path in scope.read)]
     sandbox = _sandbox(deny_write, (_real(tmp),), repo)
-    return {**_base(_permissions(READ_RULES + edit_rules(wt, scope), deny)), "sandbox": sandbox}
+    allow = READ_RULES + edit_rules(wt, scope)
+    if test_wrapper is not None:
+        sandbox = {**sandbox, "excludedCommands": [str(test_wrapper)]}
+        allow = [*allow, f"Bash({test_wrapper})"]
+    return {**_base(_permissions(allow, deny)), "sandbox": sandbox}
 
 
 def ask_settings() -> dict:

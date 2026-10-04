@@ -2,6 +2,8 @@
 with a header line, so a specification beginning with "/" or "!" is never read as a command."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from .state import Round
 
 ASK_MARKER = "ASK_ARCHITECT:"
@@ -11,17 +13,31 @@ def _bullets(items: tuple[str, ...]) -> str:
     return "\n".join(f"- {item}" for item in items) or "- (none)"
 
 
-def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None) -> str:
+def _tests_rule(test: str | None, wrapper: Path | None) -> str:
+    if not test:
+        return "There is no test command; check your work by reading the code."
+    if wrapper is not None:
+        return (
+            f"Run the acceptance tests with `{wrapper}` and fix failures before you finish: type exactly this "
+            "path as the whole command - no arguments, no cd, no prefixes, nothing chained - or it is refused. "
+            f"It runs `{test}` in delegate's test sandbox, where tests may use localhost, and prints JSON with "
+            "`passed` and the output `tail`. Do not run the tests or the whole suite any other way."
+        )
     # Autopilot run auto-20261004-111347-31d883: 56 of 86 acceptance tests needed sockets, and the worker
     # spent 20 of its 50 minutes triaging them and running the whole suite three times.
-    tests = (
+    return (
         f"Run the acceptance tests with `{test}` and fix failures before you finish; run only this command, "
         "never the whole test suite or other test files. Your sandbox blocks network sockets, even on "
         "127.0.0.1: tests that fail or error with PermissionError (Operation not permitted) on bind or "
         "connect are the sandbox, not your code - do not investigate them and do not work around it. Fix "
         "only assertion and import failures; once the rest pass, finish, and delegate reruns the tests "
         "outside the sandbox and sends you any real failures."
-    ) if test else "There is no test command; check your work by reading the code."
+    )
+
+
+def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None,
+                  test_wrapper: Path | None = None) -> str:
+    tests = _tests_rule(test, test_wrapper)
     return (
         "You are a worker on a delegated coding task inside a disposable git worktree.\n"
         "- Implement exactly the specification, nothing more.\n"

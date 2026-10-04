@@ -17,6 +17,8 @@
   --meter-track: #e1e0d9;
   --meter-fill: #2a78d6;
   --good-ink: #006300;
+  --series-1: #2a78d6;
+  --series-2: #d0731f;
   --bad-ink: #b02a2a;
 }
 
@@ -34,6 +36,8 @@
     --other: #383835;
     --meter-track: #2c2c2a;
     --meter-fill: #3987e5;
+    --series-1: #3987e5;
+    --series-2: #e8893a;
     --good-ink: #0ca30c;
     --bad-ink: #e66767;
   }
@@ -52,6 +56,8 @@
   --other: #383835;
   --meter-track: #2c2c2a;
   --meter-fill: #3987e5;
+  --series-1: #3987e5;
+  --series-2: #e8893a;
   --good-ink: #0ca30c;
   --bad-ink: #e66767;
 }
@@ -187,3 +193,4 @@ td .sub { color: var(--muted); font-size: 12px; }
 .speed-peak { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .slot-line { font-size: 12px; color: var(--ink-2); margin-top: 2px; font-variant-numeric: tabular-nums; }
 #economy .kpis { margin-bottom: 12px; }
+.chart .series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }

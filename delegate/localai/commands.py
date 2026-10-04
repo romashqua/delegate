@@ -32,6 +32,7 @@ from .state import RUN_ID, RunRequest
 from .stats import stats_report
 from .turns import MAX_LOG_CHARS, turns_report
 from .webui import serve
+from .worker_test import run_worker_tests
 
 EXIT_OK, EXIT_ACT, EXIT_INPUT = 0, 1, 2
 MAX_TEXT_BYTES = 200_000
@@ -199,6 +200,14 @@ def _top(value: int) -> int:
     if not 1 <= value <= 50:
         raise DelegateError("--top: от 1 до 50")
     return value
+
+
+def cmd_worker_test(args: argparse.Namespace) -> Result:
+    """Run by the worker's test wrapper (worker_test.py), not by people."""
+    if not RUN_ID.fullmatch(args.run_id):
+        raise DelegateError(f"недопустимый RUN_ID {args.run_id!r}")
+    payload = run_worker_tests(_config(args), args.run_id)
+    return payload, EXIT_OK if payload["passed"] else EXIT_ACT
 
 
 def cmd_turns(args: argparse.Namespace) -> Result:
