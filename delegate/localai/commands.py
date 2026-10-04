@@ -26,6 +26,7 @@ from .ps import occupancy, ps_report
 from .report import build_auto_report, build_report
 from .sandbox import sandbox_kind
 from .scope_rules import build_scope
+from .special_tokens import check_files, check_text
 from .state import RUN_ID, RunRequest
 from .stats import stats_report
 from .turns import MAX_LOG_CHARS, turns_report
@@ -55,6 +56,7 @@ def _read_text(path: str, flag: str) -> str:
         raise DelegateError(f"{flag} {path}: не читается ({exc})") from exc
     if not text.strip():
         raise DelegateError(f"{flag} {path}: файл пуст")
+    check_text(text, f"{flag} {path}")
     return text
 
 
@@ -81,6 +83,8 @@ def cmd_run(args: argparse.Namespace) -> Result:
     repo = gitops.repo_root(cwd)
     spec = _read_text(args.spec, "--spec")
     scope = build_scope(repo, cwd, args.scope, args.read, gitops.repo_artifacts(repo))
+    check_files(repo, scope.read, "--read")
+    check_files(repo, scope.entries, "--scope")
     request = RunRequest(
         str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
         args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
@@ -111,6 +115,8 @@ def _direct(args: argparse.Namespace, repo: Path) -> DirectTask | None:
             raise DelegateError("--read и --size работают только с --scope: укажи, какие файлы задача может менять")
         return None
     scope = build_scope(repo, Path.cwd(), args.scope, args.read, gitops.repo_artifacts(repo))
+    check_files(repo, scope.read, "--read")
+    check_files(repo, scope.entries, "--scope")
     return DirectTask(scope.entries, scope.read, args.size or "small")
 
 
