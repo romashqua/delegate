@@ -70,7 +70,7 @@ def test_worker_with_wrapper_runs_it_alone_and_gets_no_socket_note():
     assert "PermissionError" not in text
 
 
-def _state(tmp_path, phase="worker", test="pytest -q", timeout_s=3600):
+def _state(tmp_path, phase="running", test="pytest -q", timeout_s=3600):
     request = SimpleNamespace(test=test, repo=str(tmp_path / "repo"), timeout_s=timeout_s)
     return SimpleNamespace(run_id="20261004-160000-abcdef", phase=phase, worktree=str(tmp_path / "wt"), request=request)
 
@@ -114,7 +114,7 @@ def test_run_worker_tests_reports_failures(tmp_path, home, monkeypatch):
     assert payload["status"] == "failed" and payload["passed"] is False and seen == [60]
 
 
-@pytest.mark.parametrize("phase,test", [("done", "pytest -q"), ("worker", None), ("worker", "")])
+@pytest.mark.parametrize("phase,test", [("done", "pytest -q"), ("cleaned", "pytest -q"), ("running", None), ("running", "")])
 def test_run_worker_tests_refuses_finished_runs_and_runs_without_tests(tmp_path, calls, monkeypatch, phase, test):
     monkeypatch.setattr(worker_test, "load_state", lambda run_id: _state(tmp_path, phase=phase, test=test))
 

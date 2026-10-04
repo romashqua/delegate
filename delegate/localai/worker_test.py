@@ -23,6 +23,7 @@ WRAPPER_NAME = "worker-test"
 WORKER_TEST_TIMEOUT_S = 600  # within the 10-minute ceiling of Claude Code's Bash tool
 DELEGATE_ENTRY = Path(__file__).resolve().parent.parent / "delegate.py"
 SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+ACTIVE_PHASES = frozenset({"running", "question"})
 
 
 def wrapper_script(python: str, entry: Path, env_file: Path, run_id: str, home: Path) -> str:
@@ -53,8 +54,8 @@ def run_test_box(state: RunState, backends: Iterable[Backend]) -> SandboxSpec:
 def run_worker_tests(cfg: ClusterConfig, run_id: str) -> dict:
     state = load_state(run_id)
     test = state.request.test
-    if state.phase == "done":
-        raise DelegateError(f"запуск {run_id} уже завершён: тесты исполнителя не запускаются")
+    if state.phase not in ACTIVE_PHASES:  # security review: no test runs on finished or cleaned runs
+        raise DelegateError(f"запуск {run_id} не активен (фаза {state.phase}): тесты исполнителя не запускаются")
     if not test:
         raise DelegateError(f"у запуска {run_id} нет команды тестов")
     log = run_dir(run_id) / "logs" / f"worker-tests-{time.time_ns()}.log"
