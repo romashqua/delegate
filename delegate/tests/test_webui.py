@@ -66,8 +66,9 @@ def test_index_and_assets_are_served_with_strict_csp(server):
     assert response.getheader("Content-Type") == "text/html; charset=utf-8"
     assert "default-src 'self'" in response.getheader("Content-Security-Policy")
     assert response.getheader("X-Content-Type-Options") == "nosniff"
-    assert b'src="app.js"' in body and b'src="live.js"' in body
-    for path, kind in (("/app.js", "text/javascript"), ("/live.js", "text/javascript"), ("/app.css", "text/css")):
+    assert b'src="app.js"' in body and b'src="live.js"' in body and b'src="bench.js"' in body
+    for path, kind in (("/app.js", "text/javascript"), ("/live.js", "text/javascript"),
+                       ("/bench.js", "text/javascript"), ("/app.css", "text/css")):
         asset, _ = _get(server, path)
         assert asset.status == 200 and asset.getheader("Content-Type").startswith(kind)
 

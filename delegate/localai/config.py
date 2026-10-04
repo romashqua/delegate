@@ -37,6 +37,7 @@ class Backend:
 class ClusterConfig:
     backends: tuple[Backend, ...]
     claude_bin: str | None
+    env_file: Path | None = None  # the worker's test wrapper (worker_test.py) reloads the config from it
 
     def get(self, name: str) -> Backend | None:
         return next((b for b in self.backends if b.name == name), None)
@@ -114,7 +115,7 @@ def load_config(path: Path = DEFAULT_ENV_FILE) -> ClusterConfig:
     if not any(b.name in ("mac", "lenovo") for b in backends):
         raise DelegateError(f"в {path} нужен хотя бы один локальный узел: MAC_NODE/MAC_MODEL или LENOVO_NODE/LENOVO_MODEL")
     claude_bin = str(Path(env["CLAUDE_BIN"]).expanduser()) if env.get("CLAUDE_BIN") else None
-    return ClusterConfig(tuple(backends), claude_bin)
+    return ClusterConfig(tuple(backends), claude_bin, path.resolve())
 
 
 def load_key(path: Path) -> str:

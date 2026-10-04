@@ -14,11 +14,12 @@ from .errors import DelegateError
 from .paths import tmp_dir
 from .prompts import tests_summary, worker_continue, worker_system
 from .review import Review, cross_review
-from .sandbox import SandboxSpec, TestOutcome, run_tests
-from .sandbox_policy import local_ports, tool_env
+from .sandbox import TestOutcome, run_tests
+from .sandbox_policy import tool_env
 from .scope import check_scope, snapshot
 from .slots import SlotTimeout, Ticket, capacity, hold_slot
 from .state import Round, RunState, save_state
+from .worker_test import run_test_box
 from .workspace import RunContext
 
 MAX_DIFF_CHARS = 60_000
@@ -29,7 +30,7 @@ def call_worker(ctx: RunContext, state: RunState, prompt: str, label: str, new_s
     if ctx.worker is None or ctx.worker_key is None:
         raise DelegateError(f"у запуска {state.run_id} нет исполнителя на кластере")
     request = state.request
-    system = worker_system(request.scope, request.read, request.test)
+    system = worker_system(request.scope, request.read, request.test, ctx.test_wrapper)
     if new_session:
         argv = worker_argv(ctx.claude_bin, ctx.settings, system, session_id=state.session_id)
     else:
@@ -72,8 +73,7 @@ def _integrity(state: RunState) -> tuple[str, ...]:
 
 
 def _tests(ctx: RunContext, state: RunState, index: int) -> TestOutcome:
-    box = SandboxSpec(Path(state.worktree), ctx.git_dir, tmp_dir(state.run_id), Path(state.request.repo),
-                  local_ports(ctx.backends))
+    box = run_test_box(state, ctx.backends)
     log = ctx.run_dir / "logs" / f"tests-{index}.log"
     return run_tests(state.request.test or "", box, state.request.timeout_s, log)
 
