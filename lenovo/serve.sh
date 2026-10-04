@@ -29,6 +29,10 @@ CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-8}"
 # 2048 — 214 и 7.2 (буфер съедает VRAM экспертов). 1024 — баланс для агентов: тысячи новых токенов на ход.
 # На промпте 24K: prefill 135 ток/с, генерация 5.7, CUDA не падает (llama.cpp #29847 при 1024 не проявился).
 UBATCH="${UBATCH:-1024}"
+# N-gram-спекуляция: черновик берётся из уже прочитанного контекста, своей модели не нужно, ответ не меняется.
+# Замер 04 окт на Flash-Next: правка файла (агентский Edit копирует old_string) 6.2 -> 15.9 ток/с, принято 85%;
+# новый код без черновиков 6.6 -> 7.4. n-match 12 хуже (13.8 и 6.3). SPEC=none — выключить.
+SPEC="${SPEC:-ngram-mod}"
 # Запас VRAM для --fit, МиБ: по умолчанию 1024 оставляет 1.5 ГБ пустыми; 128 — больше экспертов на GPU, генерация +11%.
 FIT_TARGET="${FIT_TARGET:-128}"
 HOST="${HOST:-$(tailscale ip -4 2>/dev/null | head -1 || true)}"
@@ -102,6 +106,9 @@ if model_uses_qwen_template; then
 fi
 if [ "$MODEL_QWEN38" = "1" ]; then
   args+=(--reasoning-effort "$REASONING")
+fi
+if [ "$SPEC" != "none" ]; then
+  args+=(--spec-type "$SPEC")
 fi
 # Ручная раскладка вместо --fit: N_CPU_MOE=48 (все эксперты в RAM), затем уменьшай, пока хватает VRAM.
 if [ -n "${N_CPU_MOE:-}" ]; then

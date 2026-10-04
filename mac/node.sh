@@ -29,7 +29,7 @@ AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 AGENT_LOG="$STATE_DIR/mac-node-agent.log"
 AGENT_THROTTLE_S=30
 # Настройки узла, которые autostart on переносит в LaunchAgent, если они заданы в окружении
-AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT"
+AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP SPEC CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT"
 
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 MODEL="$MODELS_DIR/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf"
@@ -55,6 +55,9 @@ REASONING="${REASONING:-medium}" # none | low | medium | xhigh (шаблон fro
 THINK_BUDGET="${THINK_BUDGET:-2048}"
 MTP="${MTP:-0}"                  # 1 — экспериментальное ускорение draft-mtp, +1.4 ГБ: только с поднятым лимитом
 CACHE_RAM="${CACHE_RAM:-1024}"   # МиБ RAM под кэш промптов вытесненных слотов
+# N-gram-спекуляция из прочитанного контекста (без модели, ответ не меняется); с MTP=1 идёт вторым типом.
+# На Lenovo правка файла ускорилась ×2.6 (lenovo/serve.sh). none — выключить.
+SPEC="${SPEC:-ngram-mod}"
 CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-4}"
 
 llama_server_bin() {
@@ -115,9 +118,15 @@ prepare_node() {
     --ctx-checkpoints "$CTX_CHECKPOINTS" --cache-ram "$CACHE_RAM"
     --no-webui --cors-origins localhost
   )
+  local spec_types=()
   if [ "$MTP" = "1" ]; then
     [ -f "$MTP_MODEL" ] || die "нет MTP-головы $MTP_MODEL — запусти mac/setup.sh"
-    NODE_ARGS+=(--spec-type draft-mtp --spec-draft-n-max 2 -md "$MTP_MODEL")
+    spec_types+=(draft-mtp)
+    NODE_ARGS+=(--spec-draft-n-max 2 -md "$MTP_MODEL")
+  fi
+  [ "$SPEC" = "none" ] || spec_types+=("$SPEC")
+  if [ "${#spec_types[@]}" -gt 0 ]; then
+    NODE_ARGS+=(--spec-type "$(IFS=,; echo "${spec_types[*]}")")
   fi
 }
 
