@@ -1,18 +1,24 @@
 """`delegate bench`: one fixed code prompt to a local llama-server, the `timings` of its replies and their medians."""
 from __future__ import annotations
 
+import json
+import os
 import statistics
 from pathlib import Path
 
 from .backends import NETWORK_ERRORS, http_json
 from .config import Backend
 from .errors import DelegateError
+from .paths import bench_log
+from .procs import append_private
 
 BENCH_TIMEOUT_S = 900  # one request: the full prefill plus up to 2048 generated tokens on a slow node
 MAX_VALUE = 10**12  # above any real count or speed; bigger JSON numbers are junk and would overflow float math
 # Qwen's chat markers, split in source: a local Qwen worker that reads or writes them literally emits the real
 # special token and its turn ends on the spot (autopilot run auto-20261004-015936-e94d4a lost two rounds to it).
 IM_START, IM_END = "<|im_" + "start|>", "<|im_" + "end|>"
+HISTORY_LIMIT = 50  # bench records the panel and bench_history return
+MAX_HISTORY_BYTES = 1_000_000  # a huge bench.jsonl is read only from its tail
 
 
 def bench_prompt() -> str:
@@ -85,3 +91,57 @@ def bench_node(backend: Backend, key: str, gen: int, runs: int, timeout: float) 
         text = str(exc) or type(exc).__name__  # urllib never puts the key into a message; scrub it anyway
         return {**node, "error": text.replace(key, "***") if key else text}
     return {**node, "results": results, **summarize_runs(results)}
+
+
+def _history_node(node: dict) -> dict:
+    """One node of a report as a new dict, stripped to what the history keeps: no per-run results."""
+    if "error" in node:
+        keys = ("node", "model", "error")
+    elif "skipped" in node:
+        keys = ("node", "model", "skipped")
+    else:
+        keys = ("node", "model", "gen_tps", "prefill_tps", "draft_rate")
+    return {key: node[key] for key in keys}
+
+
+def record_bench(report: dict, now: float) -> None:
+    """Append one owner-only JSON line to bench.jsonl: when the bench ran and what each node showed."""
+    entry = {
+        "at": now,
+        "gen": report["gen"],
+        "runs": report["runs"],
+        "nodes": [_history_node(node) for node in report["nodes"]],
+    }
+    append_private(bench_log(), json.dumps(entry, ensure_ascii=False))
+
+
+def bench_history(limit: int | None = None) -> list[dict]:
+    """Bench records from bench.jsonl, newest first, at most `limit` (HISTORY_LIMIT when None, read at call
+    time); no file is an empty history, corrupt and non-object lines are skipped silently."""
+    path = bench_log()
+    take = HISTORY_LIMIT if limit is None else limit
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            start = max(0, handle.tell() - MAX_HISTORY_BYTES)
+            handle.seek(start)
+            text = handle.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise DelegateError(f"не удалось прочитать историю бенчмарка {path}: {exc}") from exc
+    lines = text.splitlines()
+    if start:
+        lines = lines[1:]  # the window begins mid-line: its first line may be cut, drop it
+    records = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    records.reverse()
+    return records[:take]
