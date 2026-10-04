@@ -12,22 +12,28 @@ def _bullets(items: tuple[str, ...]) -> str:
 
 
 def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None) -> str:
+    # Autopilot run auto-20261004-111347-31d883: 56 of 86 acceptance tests needed sockets, and the worker
+    # spent 20 of its 50 minutes triaging them and running the whole suite three times.
     tests = (
-        f"Run the acceptance tests with `{test}` and fix failures before you finish. Your sandbox blocks "
-        "network sockets, even on 127.0.0.1: a test that errors in setup with PermissionError (Operation not "
-        "permitted) on bind or connect is the sandbox, not your code. Do not work around it; finish, and "
-        "delegate reruns the tests outside the sandbox."
+        f"Run the acceptance tests with `{test}` and fix failures before you finish; run only this command, "
+        "never the whole test suite or other test files. Your sandbox blocks network sockets, even on "
+        "127.0.0.1: tests that fail or error with PermissionError (Operation not permitted) on bind or "
+        "connect are the sandbox, not your code - do not investigate them and do not work around it. Fix "
+        "only assertion and import failures; once the rest pass, finish, and delegate reruns the tests "
+        "outside the sandbox and sends you any real failures."
     ) if test else "There is no test command; check your work by reading the code."
     return (
         "You are a worker on a delegated coding task inside a disposable git worktree.\n"
         "- Implement exactly the specification, nothing more.\n"
         f"- Create or change files only inside this scope:\n{_bullets(scope)}\n"
         f"- Never change these read-only context files:\n{_bullets(read)}\n"
+        "- Start by reading the spec's files in one turn (several Read calls at once), not one per turn.\n"
         "- Do not commit, do not create branches, do not touch .git, .claude, .env* or CI configs.\n"
+        "- Bash commands prefixed with VAR=value assignments are refused; run commands without them.\n"
         f"- {tests}\n"
         "- If you are blocked by ambiguity or by a decision outside the spec (architecture, API choice, "
         f"security), stop and end your answer with one line `{ASK_MARKER} <question>` instead of guessing.\n"
-        "- Finish with a short summary of what you changed."
+        "- Finish with a summary of what you changed in at most 5 lines: delegate reads the diff itself."
     )
 
 
