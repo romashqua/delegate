@@ -10,6 +10,7 @@ from typing import Iterable
 from urllib.parse import urlsplit
 
 from .config import Backend
+from .listeners import listening_ports
 from .paths import runs_dir, worker_config_root
 
 SECRET_PATHS = (
@@ -50,6 +51,13 @@ def local_ports(backends: Iterable[Backend]) -> tuple[int, ...]:
         if parts.hostname in LOCAL_HOSTS and parts.port:
             ports.append(parts.port)
     return tuple(sorted(set(ports)))
+
+
+
+def blocked_ports(backends: Iterable[Backend]) -> tuple[int, ...]:
+    """Ports a test sandbox denies: the cluster's own and every loopback listener open before the tests.
+    Servers the tests start get new ports and stay reachable. DelegateError when the scan fails."""
+    return tuple(sorted({*local_ports(backends), *listening_ports()}))
 
 
 def tool_env(tmp: Path) -> dict[str, str]:

@@ -16,7 +16,7 @@ from .errors import DelegateError
 from .paths import tmp_dir
 from .procs import write_private
 from .sandbox import SandboxSpec, run_tests
-from .sandbox_policy import local_ports
+from .sandbox_policy import blocked_ports
 from .state import RunState, load_state, run_dir
 
 WRAPPER_NAME = "worker-test"
@@ -47,7 +47,7 @@ def run_test_box(state: RunState, backends: Iterable[Backend]) -> SandboxSpec:
     """The sandbox of a run's tests, shared by the pipeline's test step and the worker's wrapper."""
     repo = Path(state.request.repo)
     return SandboxSpec(Path(state.worktree), gitops.common_dir(repo), tmp_dir(state.run_id), repo,
-                       local_ports(backends))
+                       blocked_ports(backends))
 
 
 def run_worker_tests(cfg: ClusterConfig, run_id: str) -> dict:

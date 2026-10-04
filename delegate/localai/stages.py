@@ -73,7 +73,10 @@ def _integrity(state: RunState) -> tuple[str, ...]:
 
 
 def _tests(ctx: RunContext, state: RunState, index: int) -> TestOutcome:
-    box = run_test_box(state, ctx.backends)
+    try:
+        box = run_test_box(state, ctx.backends)
+    except DelegateError as exc:  # the listener scan failed: no tests rather than tests with open ports
+        return TestOutcome(None, None, "", str(exc))
     log = ctx.run_dir / "logs" / f"tests-{index}.log"
     return run_tests(state.request.test or "", box, state.request.timeout_s, log)
 
