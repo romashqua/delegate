@@ -26,6 +26,10 @@ def ask_log() -> Path:
     return state_root() / "ask.jsonl"
 
 
+def bench_log() -> Path:
+    return state_root() / "bench.jsonl"
+
+
 def worker_config_root() -> Path:
     return Path("~/.local/share/local-ai/worker-config").expanduser()
 

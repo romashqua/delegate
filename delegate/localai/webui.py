@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
 
-from . import webstream
+from . import bench, webstream
 from .backends import probe_all
 from .config import Backend, ClusterConfig
 from .errors import DelegateError, Interrupted
@@ -102,6 +102,7 @@ def _routes(cfg: ClusterConfig, sampler: Sampler) -> dict[str, Callable[[Query],
         "/api/stats": lambda q: stats_report(_since(q), _repo(q), with_daily=True),
         "/api/runs": lambda q: recent_runs(_since(q), _repo(q), MAX_RUNS),
         "/api/live": lambda q: live_report(cfg, sampler),
+        "/api/bench": lambda q: {"history": bench.bench_history(bench.HISTORY_LIMIT)},  # limit read per request
     }
 
 
