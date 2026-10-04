@@ -12,8 +12,12 @@ def _bullets(items: tuple[str, ...]) -> str:
 
 
 def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None) -> str:
-    tests = f"Run the acceptance tests with `{test}` and fix failures before you finish." if test else (
-        "There is no test command; check your work by reading the code.")
+    tests = (
+        f"Run the acceptance tests with `{test}` and fix failures before you finish. Your sandbox blocks "
+        "network sockets, even on 127.0.0.1: a test that errors in setup with PermissionError (Operation not "
+        "permitted) on bind or connect is the sandbox, not your code. Do not work around it; finish, and "
+        "delegate reruns the tests outside the sandbox."
+    ) if test else "There is no test command; check your work by reading the code."
     return (
         "You are a worker on a delegated coding task inside a disposable git worktree.\n"
         "- Implement exactly the specification, nothing more.\n"
