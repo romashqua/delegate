@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from .ask import run_ask
 from .auto import MAX_PARALLEL, resume_auto, run_auto
 from .autopilot import autopilot
 from .backends import probe_all
-from .bench import BENCH_TIMEOUT_S, bench_node
+from .bench import BENCH_TIMEOUT_S, bench_node, record_bench
 from .claude_cli import find_claude
 from .config import Backend, ClusterConfig, load_config, load_key
 from .errors import DelegateError
@@ -231,6 +232,11 @@ def cmd_bench(args: argparse.Namespace) -> Result:
     results = [_bench_or_skip(backend, slots, args) for backend in nodes]
     measured = any("gen_tps" in result for result in results)
     report = {"status": "ok" if measured else "error", "gen": args.gen, "runs": args.runs, "nodes": results}
+    if measured:
+        try:
+            record_bench(report, time.time())
+        except OSError as exc:  # a history that will not write must not lose the measurement itself
+            report = {**report, "history_error": str(exc)}
     return report, EXIT_OK if measured else EXIT_ACT
 
 
