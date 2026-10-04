@@ -14,9 +14,11 @@ from .claude_settings import worker_settings, write_settings
 from .config import Backend, ClusterConfig, load_key
 from .errors import DelegateError
 from .paths import tmp_dir, worker_config_root, worktrees_dir
+from .sandbox import sandbox_kind
 from .scope import copy_read_files, marker, snapshot
 from .scope_rules import Scope
 from .state import RunRequest, RunState, Target, run_dir, save_state
+from .worker_test import write_wrapper
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class RunContext:
     config_dir: Path
     settings: Path
     git_dir: Path
+    test_wrapper: Path | None = None  # worker_test.py; None: no tests, sandbox or env file
 
 
 def _target(probe: Probe | None) -> Target | None:
@@ -94,13 +97,21 @@ def open_context(cfg: ClusterConfig, state: RunState, env: Mapping[str, str]) ->
     config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = tmp_dir(state.run_id)
     tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
-    settings = write_settings(config_dir / "settings.json",
-                              worker_settings(Path(state.worktree), git_dir, scope, tmp, Path(state.request.repo)))
+    folder = run_dir(state.run_id)
+    wrapper = _test_wrapper(cfg, state, folder)
+    settings = write_settings(config_dir / "settings.json", worker_settings(
+        Path(state.worktree), git_dir, scope, tmp, Path(state.request.repo), wrapper))
     return RunContext(
         cfg.backends, find_claude(cfg.claude_bin), worker, load_key(worker.key_file), reviewer,
-        load_key(reviewer.key_file) if reviewer else None, dict(env), scope, run_dir(state.run_id),
-        config_dir, settings, git_dir,
+        load_key(reviewer.key_file) if reviewer else None, dict(env), scope, folder,
+        config_dir, settings, git_dir, wrapper,
     )
+
+
+def _test_wrapper(cfg: ClusterConfig, state: RunState, folder: Path) -> Path | None:
+    if not state.request.test or cfg.env_file is None or sandbox_kind() is None:
+        return None
+    return write_wrapper(folder, state.run_id, cfg.env_file)
 
 
 def claude_context(cfg: ClusterConfig, state: RunState, settings: Path, env: Mapping[str, str]) -> RunContext:
