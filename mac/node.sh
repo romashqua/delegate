@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Mac-узел (MacBook Pro M2 Max, 32 ГБ, 400 ГБ/с): llama-server с Qwen3.8-27B UD-Q4_K_XL.
 # Команды: up | down | status | logs | run | autostart on|off|status. Совместим с bash 3.2 из macOS.
-#   BIND=tailscale  (по умолчанию) слушает Tailscale-адрес этого Mac: delegate работает на рабочем месте,
-#                   там в cluster.env MAC_NODE=<этот адрес>:8080. Доступ — по ключу API и ACL Tailscale.
+#   BIND=lan        (по умолчанию) слушает адрес этого Mac в домашней сети (LAN_IF, по умолчанию en0):
+#                   delegate работает на рабочем месте, там в cluster.env MAC_NODE=<этот адрес>:8080.
+#                   Доступ — по ключу API и pf (mac/firewall.sh): порт открыт только рабочему месту.
+#                   LAN_ADDR=<адрес> — домашний адрес: в другой сети узел не стартует, а ждёт возвращения домой.
+#   BIND=tailscale  слушает Tailscale-адрес — прежняя схема.
 #   BIND=local      слушает 127.0.0.1 — для проверки на самом узле.
 #   run             llama-server в этом же процессе (для launchd): caffeinate ждёт его pid.
 #   autostart on    LaunchAgent: узел стартует при входе в систему и перезапускается при сбое.
@@ -29,7 +32,7 @@ AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 AGENT_LOG="$STATE_DIR/mac-node-agent.log"
 AGENT_THROTTLE_S=30
 # Настройки узла, которые autostart on переносит в LaunchAgent, если они заданы в окружении
-AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP SPEC CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT"
+AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP SPEC CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT LAN_IF LAN_ADDR"
 
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 MODEL="$MODELS_DIR/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf"
@@ -37,7 +40,7 @@ MTP_MODEL="$MODELS_DIR/qwen3.8-27b/MTP/mtp-Qwen3.8-27B-Q4_0.gguf"
 KEY_FILE="${KEY_FILE:-$HOME/.config/local-ai/api_key}"
 MODEL_ALIAS="${MAC_MODEL:-qwen3.8-27b}" # = MAC_MODEL в cluster.env на рабочем месте
 PORT="${PORT:-8080}"
-BIND="${BIND:-tailscale}"
+BIND="${BIND:-lan}"
 
 # Память M2 Max 32 ГБ: GPU по умолчанию может занять ~22.9 ГБ (recommendedMaxWorkingSetSize).
 #   веса 17.6 ГБ + KV q8_0 (34 КБ/токен: 16 слоёв внимания × 4 KV-головы × 256) + состояние
@@ -75,12 +78,19 @@ bind_host() {
   local ip
   case "$BIND" in
     local) echo 127.0.0.1 ;;
+    lan)
+      ip="$(lan_ipv4)"
+      [ -n "$ip" ] || die "BIND=lan: у ${LAN_IF:-en0} нет IPv4 — Mac не в сети? Другой интерфейс: LAN_IF=en1"
+      [ -z "${LAN_ADDR:-}" ] || [ "$ip" = "$LAN_ADDR" ] ||
+        die "BIND=lan: у ${LAN_IF:-en0} адрес $ip, а не домашний $LAN_ADDR — в чужой сети узел не слушает"
+      echo "$ip"
+      ;;
     tailscale)
       ip="$(tailscale_ipv4)"
       [ -n "$ip" ] || die "BIND=tailscale: нет Tailscale-адреса — открой Tailscale и войди"
       echo "$ip"
       ;;
-    *) die "BIND=$BIND: нужно local или tailscale" ;;
+    *) die "BIND=$BIND: нужно lan, tailscale или local" ;;
   esac
 }
 
@@ -177,10 +187,20 @@ wait_agent_ready() {
   done
 }
 
+# agent_env NAME DEFAULT: переменная из EnvironmentVariables LaunchAgent, иначе DEFAULT
+agent_env() {
+  plutil -extract "EnvironmentVariables.$1" raw -o - "$AGENT_PLIST" 2>/dev/null || printf '%s\n' "$2"
+}
+
 # Автозапуск включён: узлом управляет launchd, иначе up запустил бы второй сервер мимо него.
 up_agent() {
   local host
-  [ "$BIND" = "tailscale" ] || die "автозапуск слушает Tailscale-адрес; для BIND=local сначала: $0 autostart off"
+  # Адрес ждём тот, что слушает LaunchAgent, а не тот, что задан в окружении этого вызова
+  BIND="$(agent_env BIND "$BIND")"
+  LAN_IF="$(agent_env LAN_IF "${LAN_IF:-}")"
+  LAN_ADDR="$(agent_env LAN_ADDR "${LAN_ADDR:-}")"
+  PORT="$(agent_env PORT "$PORT")"
+  [ "$BIND" != local ] || die "автозапуск слушает сетевой адрес; для BIND=local сначала: $0 autostart off"
   agent_loaded || launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
   launchctl kickstart "$(agent_target)"
   host="$(bind_host)"
@@ -227,7 +247,7 @@ write_agent_plist() {
   <dict>
     <key>PATH</key><string>$path</string>
     <key>HOME</key><string>$HOME</string>
-    <key>BIND</key><string>tailscale</string>
+    <key>BIND</key><string>$BIND</string>
 $env_xml  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>
@@ -248,7 +268,10 @@ EOF
 
 autostart_on() {
   local tmp
-  [ "$BIND" = "tailscale" ] || die "автозапуск только с BIND=tailscale"
+  case "$BIND" in
+    lan | tailscale) ;;
+    *) die "автозапуск только с BIND=lan или BIND=tailscale" ;;
+  esac
   prepare_state_dir
   mkdir -p "$(dirname "$AGENT_PLIST")"
   tmp="$(mktemp)"
@@ -335,7 +358,7 @@ case "${1:-}" in
   run) run_foreground ;;
   autostart) autostart "${2:-}" ;;
   *)
-    echo "usage: [BIND=tailscale|local] $0 up|down|status|logs|run|autostart on|off|status" >&2
+    echo "usage: [BIND=lan|tailscale|local] $0 up|down|status|logs|run|autostart on|off|status" >&2
     exit 2
     ;;
 esac

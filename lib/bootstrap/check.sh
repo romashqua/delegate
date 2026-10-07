@@ -32,8 +32,8 @@ check_common() {
     fail "нет $CONFIG_DIR"
   fi
   check_secret "$KEY_FILE" "ключ кластера" validate_key_file
-  ip="$(tailscale_ipv4)"
-  if [ -n "$ip" ]; then pass "Tailscale: $ip"; else fail "Tailscale: $(tailscale_hint)"; fi
+  ip="$(lan_ipv4)"
+  if [ -n "$ip" ]; then pass "адрес в домашней сети: $ip"; else fail "нет адреса в домашней сети"; fi
 }
 
 # /health без ключа, затем /props с ключом кластера: 401 — ключи на машинах различаются
@@ -106,7 +106,7 @@ check_mac_node() {
   if printf '%s\n' "$status" | grep -q '^llama-server: pid'; then pass "llama-server запущен"; else fail "llama-server не запущен: $ROOT/mac/node.sh up"; fi
   if printf '%s\n' "$status" | grep -q '^caffeinate: pid'; then pass "caffeinate: сон запрещён"; else fail "caffeinate не запущен: Mac может уснуть"; fi
   if out="$("$ROOT/mac/node.sh" autostart status 2>&1)"; then pass "$out"; else fail "$out"; fi
-  ip="$(tailscale_ipv4)"
+  ip="$(lan_ipv4)"
   [ -z "$ip" ] || check_node_http "узел" "$ip:$NODE_PORT"
   info "pmset от сети: sleep $(pmset_ac_value sleep), displaysleep $(pmset_ac_value displaysleep); disablesleep $(pmset_sleep_disabled || true)"
   info "лимит памяти GPU: iogpu.wired_limit_mb=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo '?') (0 — по умолчанию macOS)"
@@ -129,7 +129,7 @@ check_lenovo_node() {
   state="$(systemctl --user is-enabled "$LENOVO_UNIT" 2>/dev/null || true)"
   if [ "$state" = "enabled" ]; then pass "$LENOVO_UNIT: enabled"; else fail "$LENOVO_UNIT: ${state:-?}, нужно enabled"; fi
   if [ -e "/var/lib/systemd/linger/$(id -un)" ]; then pass "linger: сервис работает без входа"; else fail "linger выключен: sudo loginctl enable-linger $(id -un)"; fi
-  ip="$(tailscale_ipv4)"
+  ip="$(lan_ipv4)"
   [ -z "$ip" ] || check_node_http "узел" "$ip:$NODE_PORT"
   check_lenovo_sleep
   if rules="$(sudo -n ufw status 2>/dev/null)"; then

@@ -4,8 +4,8 @@ Claude Code (Opus, подписка) работает архитектором: 
 
 | Исполнитель | Где | Модель | Для чего |
 |---|---|---|---|
-| `mac` | MacBook Pro M2 Max 32 ГБ, по Tailscale | Qwen3.8-27B (UD-Q4_K_XL) | небольшие задачи, ревью |
-| `lenovo` | Ubuntu, RTX 4050 6 ГБ + 64 ГБ RAM, по Tailscale | Qwen3.8-Flash-Next (125B MoE, 6B активных) | большие задачи |
+| `mac` | MacBook Pro M2 Max 32 ГБ, в домашней сети | Qwen3.8-27B (UD-Q4_K_XL) | небольшие задачи, ревью |
+| `lenovo` | Ubuntu, RTX 4050 6 ГБ + 64 ГБ RAM, в домашней сети | Qwen3.8-Flash-Next (125B MoE, 6B активных) | большие задачи |
 | `nvidia` | NVIDIA Build, бесплатно, 40 запросов/мин | GLM-5.3 через LiteLLM-прокси | большие задачи и поиск, только если в репозитории включено облако |
 
 **Рабочее место** — Mac (M3 Max), где работают Claude Code, команда `delegate` и прокси к NVIDIA. Моделей оно не запускает.
@@ -28,14 +28,14 @@ flowchart LR
     subgraph LEN["Lenovo, RTX 4050 + 64 ГБ"]
         l["llama-server :8080<br/>Qwen3.8-Flash-Next<br/>ngram-mod"]
     end
-    w -- "Anthropic API через Tailscale,<br/>ключ кластера" --> m
+    w -- "Anthropic API по домашней сети,<br/>HTTP + ключ кластера" --> m
     w -- "то же" --> l
     dl -- "ревью другим узлом" --> m
     dl -- "ревью другим узлом" --> l
     dl -. "только если облако включено<br/>в репозитории" .-> nv["LiteLLM :4000 → NVIDIA Build"]
 ```
 
-Модели работают только на узлах. На рабочем месте идут сами процессы `claude -p` исполнителей: они правят worktree локально, а за текстом ходят на узел по Tailscale.
+Модели работают только на узлах. На рабочем месте идут сами процессы `claude -p` исполнителей: они правят worktree локально, а за текстом ходят на узел по домашней сети (открытый HTTP, см. «Сеть» и «Безопасность»).
 
 **Режимы**
 - **В паре** (по умолчанию): ты в сессии Claude Code. Если исполнитель упирается в решение вне спецификации, запуск останавливается со статусом `question`. Claude отвечает через `delegate answer`, и работа продолжается. Ревью и merge делает Claude в сессии.
@@ -90,20 +90,26 @@ flowchart TD
 
 ## Установка из GitHub
 
-1. **Tailscale на всех трёх машинах**, один аккаунт (как ставить — шаг 1 «Быстрого старта»; на Lenovo его поставит и `lenovo/setup.sh`).
+1. **Все три машины в одной домашней сети.** Узлы слушают свой адрес в ней, Tailscale не нужен (раздел «Сеть»).
 2. **Клон на каждой машине**, строго в `~/local-ai`: этот путь зашит в systemd-сервис Lenovo.
    ```bash
    git clone https://github.com/romashqua/delegate.git ~/local-ai && cd ~/local-ai
    ```
-3. **По одной команде на машину, в таком порядке:**
+3. **Постоянный адрес на каждой машине**, пока она дома. Файрволы узлов пускают только адрес рабочего места, а `cluster.env` хранит адреса узлов. Подробности и VPN на Mac — в разделе «Сеть».
+   ```bash
+   sudo ./mac/static-ip.sh     # рабочее место и M2 Max
+   ./lenovo/static-ip.sh       # Lenovo
+   ```
+4. **По одной команде на машину, в таком порядке:**
    ```bash
    ./bootstrap.sh workstation      # рабочее место первым: создаёт ключ кластера, cluster.env, шлюз NVIDIA
-   ./bootstrap.sh mac-node         # M2 Max: модель, ключ, узел и автозапуск при входе в систему
-   ./bootstrap.sh lenovo-node --workstation-ip <tailscale ip -4 рабочего места>   # Lenovo: CUDA, модель, сон, файрвол, сервис
-   ./bootstrap.sh workstation --skip-setup --mac-host <имя M2 Max> --lenovo-host <имя Lenovo>   # снова рабочее место
+   ./bootstrap.sh mac-node         # M2 Max: модель, ключ, узел и автозапуск при входе в систему (с LAN_ADDR)
+   sudo ./mac/firewall.sh <IP рабочего места>   # M2 Max: порт 8080 только рабочему месту
+   ./bootstrap.sh lenovo-node --workstation-ip <IP рабочего места>   # Lenovo: CUDA, модель, сон, файрвол, сервис
+   ./bootstrap.sh workstation --skip-setup --mac-host <IP M2 Max> --lenovo-host <IP Lenovo>   # снова рабочее место
    ```
-   Ключ кластера узлы спрашивают сами: на рабочем месте выполни `cat ~/.config/local-ai/api_key` и вставь строку (ввод скрыт). Последнюю команду заменит `delegate status`, если адреса узлов уже вписаны в `cluster.env`. Проверка любой машины — `./bootstrap.sh check`. Повторный запуск безопасен; после `git pull` запусти `./bootstrap.sh <роль>` ещё раз.
-4. **Секретов в репозитории нет**: ключи лежат в `~/.config/local-ai`, `cluster.env` — в `.gitignore`. Всё равно делай репозиторий **приватным**: в нём устройство твоего кластера.
+   `<IP рабочего места>` — вывод `ipconfig getifaddr en0` на нём. Адрес узла `bootstrap.sh` печатает в конце, вместе с готовой командой для рабочего места. `lenovo-node` пока ставит и Tailscale: если в него не вошли, ждёт входа (раздел «Сеть»). Ключ кластера узлы спрашивают сами: на рабочем месте выполни `cat ~/.config/local-ai/api_key` и вставь строку (ввод скрыт). Последнюю команду заменит `delegate status`, если адреса узлов уже вписаны в `cluster.env`. Проверка любой машины — `./bootstrap.sh check`, она показывает и адрес в домашней сети. Повторный запуск безопасен; после `git pull` запусти `./bootstrap.sh <роль>` ещё раз.
+5. **Секретов в репозитории нет**: ключи лежат в `~/.config/local-ai`, `cluster.env` — в `.gitignore`. Всё равно делай репозиторий **приватным**: в нём устройство твоего кластера.
 
 Ниже, в «Быстром старте», — те же шаги вручную.
 
@@ -111,24 +117,16 @@ flowchart TD
 
 Репозиторий лежит в `~/local-ai` на всех трёх машинах (путь зашит в systemd-сервис Lenovo).
 
-1. **Tailscale на всех трёх**, один аккаунт.
-   - Оба Mac: приложение из App Store, войти. На M2 Max включи «Системные настройки → Основные → Общий доступ → Удалённый вход»: по SSH копируется проект.
-   - Lenovo: репозиторий Tailscale с проверкой ключа подписи, без `curl | sh`:
-     ```bash
-     codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-     curl -fsSL -o /tmp/ts.gpg "https://pkgs.tailscale.com/stable/ubuntu/$codename.noarmor.gpg"
-     gpg --show-keys /tmp/ts.gpg   # отпечаток: 2596A99EAAB33821893C0A79458CA832957F5868
-     sudo install -m 644 /tmp/ts.gpg /usr/share/keyrings/tailscale-archive-keyring.gpg
-     echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu $codename main" \
-       | sudo tee /etc/apt/sources.list.d/tailscale.list
-     sudo apt-get update && sudo apt-get install -y tailscale && sudo tailscale up --ssh
-     ```
-2. **Рабочее место**: ключ кластера, `cluster.env`, LiteLLM, команда `delegate`, ключ NVIDIA.
+1. **Одна домашняя сеть и SSH на узлах**: по SSH с рабочего места копируется проект.
+   - M2 Max: «Системные настройки → Основные → Общий доступ → Удалённый вход».
+   - Lenovo: SSH-сервер, `sudo apt-get install -y openssh-server`.
+2. **Рабочее место**: ключ кластера, `cluster.env`, LiteLLM, команда `delegate`, ключ NVIDIA. Потом постоянный адрес (раздел «Сеть»; если нужен VPN — сначала копия локации).
    ```bash
    cd ~/local-ai && ./workstation/setup.sh
+   sudo ./mac/static-ip.sh
    ```
    Ключ NVIDIA (необязательно): войди на [build.nvidia.com](https://build.nvidia.com), открой модель GLM-5.3, нажми «Get API Key» и вставь ключ `nvapi-...`, когда скрипт спросит. Позже можно положить его в `~/.config/local-ai/nvidia_key` с правами 600.
-3. **Проект и ключ на узлы** (`m2max` и `lenovo` — имена машин в Tailscale):
+3. **Проект и ключ на узлы** (`m2max` и `lenovo` — адреса узлов в домашней сети или их имена из `~/.ssh/config`):
    ```bash
    for host in m2max lenovo; do
      rsync -a --exclude .venv --exclude cluster.env ~/local-ai/ "$host":local-ai/
@@ -138,34 +136,78 @@ flowchart TD
    done
    ```
 4. **Узлы**.
-   - M2 Max: llama.cpp, модель (~19 ГБ), шаблон чата. Потом запуск узла:
+   - M2 Max: постоянный адрес, llama.cpp, модель (~19 ГБ), шаблон чата. Потом запуск узла:
      ```bash
+     sudo ~/local-ai/mac/static-ip.sh   # по SSH — отвязанно, см. «Сеть»
      ~/local-ai/mac/setup.sh
-     ~/local-ai/mac/node.sh up        # слушает свой Tailscale-адрес :8080
+     ~/local-ai/mac/node.sh up        # слушает свой адрес в домашней сети :8080
      ```
-   - Lenovo: CUDA, llama.cpp под sm_89, Flash-Next (~76 ГБ), сервис, запрет сна, файрвол. `<IP-рабочего-места>` — вывод `tailscale ip -4` на рабочем месте.
+   - Lenovo: постоянный адрес, CUDA, llama.cpp под sm_89, Flash-Next (~76 ГБ), сервис, запрет сна, файрвол. `<IP-рабочего-места>` — вывод `ipconfig getifaddr en0` на рабочем месте. `setup.sh` пока ставит и Tailscale (раздел «Сеть»).
      ```bash
      ssh lenovo
+     ~/local-ai/lenovo/static-ip.sh
      ~/local-ai/lenovo/setup.sh --ws-ip <IP-рабочего-места>
      systemctl --user enable --now local-ai-node
      ```
-5. **ACL Tailscale**: порт 8080 и SSH на узлах — только с рабочего места. Фрагмент — в разделе «Безопасность».
-6. **`cluster.env` на рабочем месте**: впиши адреса узлов из шага 4 (`tailscale ip -4` на M2 Max и на Lenovo). Комментарии в этом файле — только на отдельных строках.
+5. **Файрвол M2 Max**: `sudo ~/local-ai/mac/firewall.sh <IP-рабочего-места>` — pf пускает на 8080 только рабочее место. Lenovo закрыт ufw ещё в шаге 4 (`--ws-ip`). Подробности — в разделе «Безопасность».
+6. **`cluster.env` на рабочем месте**: впиши адреса узлов из шага 4 (их печатает `static-ip.sh`; на M2 Max — ещё и `ipconfig getifaddr en0`). Комментарии в этом файле — только на отдельных строках.
    ```bash
-   MAC_NODE=100.x.y.z:8080
-   LENOVO_NODE=100.x.y.z:8080
+   MAC_NODE=192.168.1.74:8080
+   LENOVO_NODE=192.168.1.73:8080
    ```
 7. **Прокси NVIDIA** (если есть ключ): `~/local-ai/workstation/gateway.sh up`
 8. **Проверка**: `delegate status`
 9. **Claude Code**: `~/local-ai/claude/install.sh` подключает skill `local-team` и правило архитектора. Действует с новой сессии.
 
 10. **Автозапуск**:
-    - M2 Max: `mac/node.sh autostart on` — LaunchAgent поднимает узел при входе в систему и перезапускает при сбое. Переменные из окружения, например `CTX=98304 SLOTS=1 MTP=1`, переносятся в агент.
+    - M2 Max: `LAN_ADDR=<адрес M2 Max> mac/node.sh autostart on` — LaunchAgent поднимает узел при входе в систему и перезапускает при сбое. Переменные из окружения, например `CTX=98304 SLOTS=1 MTP=1`, переносятся в агент. `LAN_ADDR` задавай при каждом `autostart on`: без него узел слушает и в чужой сети (раздел «Сеть»).
     - Рабочее место: `workstation/autopilot.sh install` — автопилот очереди.
-    - Lenovo поднимается сам: systemd.
+    - Lenovo поднимается сам: systemd. `LAN_ADDR` для него — в drop-in сервиса (раздел «Сеть»).
 11. **Замер узлов**: `delegate bench`. Результат пишется в историю и виден на панели.
 
 Без автозапуска после перезагрузки M2 Max снова запусти `mac/node.sh up`. Прокси NVIDIA (`workstation/gateway.sh up`) нужен, только если используешь облако.
+
+## Сеть
+
+Узлы слушают свой адрес в домашней сети (`BIND=lan`), Tailscale кластеру не нужен. Трафик к узлам идёт открытым HTTP: чем это грозит — в «Безопасности».
+
+Адреса — из пула DHCP роутера, закреплены на самих машинах; роутер не настраивается. Сейчас дома:
+
+| Машина | Адрес |
+|---|---|
+| роутер | 192.168.1.254 |
+| рабочее место (M3 Max) | 192.168.1.68 |
+| Lenovo | 192.168.1.73 |
+| M2 Max | 192.168.1.74 |
+
+**Постоянный адрес.** Скрипты закрепляют нынешний адрес из DHCP, поэтому запускай их дома. Если после смены шлюз не отвечает или скрипт упал, машина возвращается на DHCP.
+- Lenovo: `lenovo/static-ip.sh` — ручной адрес только в профиле NetworkManager текущей Wi-Fi-сети, в других сетях остаётся DHCP. Проводной профиль обычно общий для всех сетей, его скрипт не трогает. С рабочего места: `ssh -t lenovo local-ai/lenovo/static-ip.sh`. Вернуть DHCP: `lenovo/static-ip.sh --dhcp`.
+- Mac (рабочее место и M2 Max): `sudo mac/static-ip.sh`. Ручной адрес на macOS действует в любой сети, поэтому он живёт в отдельной сетевой локации `local-ai`, а Automatic остаётся для остальных сетей.
+  - Вне дома переключайся на Automatic, дома — обратно: `sudo networksetup -switchtolocation Automatic` (или `local-ai`), либо Настройки → Сеть → «…» → Локации.
+  - VPN-сервисы привязаны к локации, в новую они не попадут. Если VPN нужен (на рабочем месте через него идёт весь трафик), сначала продублируй текущую локацию: Настройки → Сеть → «…» → Локации → Редактировать → «…» → Дублировать. Назови копию `local-ai` — скрипт возьмёт её. Без копии скрипт откажет, пока подключён любой VPN, кроме Tailscale.
+  - Переключение локации может оборвать SSH. По SSH запускай отвязанно: `ssh -t m2max 'sudo -b local-ai/mac/static-ip.sh >/tmp/local-ai-static-ip.log 2>&1'`.
+
+**Файрволы**: на каждом узле порт 8080 открыт только адресу рабочего места (подробно — в «Безопасности»).
+- Lenovo: `lenovo/firewall.sh <IP рабочего места>` — ufw. Его же вызывают `lenovo/setup.sh --ws-ip` и `bootstrap.sh lenovo-node`. SSH тоже открыт рабочему месту.
+- M2 Max: `sudo mac/firewall.sh <IP рабочего места>` — pf. Снять: `sudo mac/firewall.sh --off`.
+- Сменился адрес рабочего места — повтори оба с новым адресом.
+
+**`LAN_ADDR`** — домашний адрес узла. Если у узла сейчас другой адрес, он не стартует: в чужой Wi-Fi узел не слушает. С автозапуском (launchd на Mac, systemd на Lenovo) узел поднимется сам, когда адрес снова станет домашним.
+- M2 Max: `./bootstrap.sh mac-node` записывает `LAN_ADDR` в LaunchAgent сам. Вручную — `LAN_ADDR=192.168.1.74 mac/node.sh autostart on`. Агент пишется из текущего окружения, поэтому `LAN_ADDR` нужен при каждом `autostart on`.
+- Lenovo: `systemctl --user edit local-ai-node`, затем `systemctl --user restart local-ai-node`:
+  ```ini
+  [Service]
+  Environment=LAN_ADDR=192.168.1.73
+  ```
+- Сверяется только адрес. Mac в локации `local-ai` и в чужой сети сохраняет домашний адрес, и защита не сработает: вне дома переключай локацию.
+
+**Назад на Tailscale** — `BIND=tailscale`, прежняя схема:
+- M2 Max: сначала `sudo mac/firewall.sh --off` (pf пускает на 8080 только домашний адрес рабочего места), потом `BIND=tailscale mac/node.sh autostart on`.
+- Lenovo: `Environment=BIND=tailscale` в том же drop-in и `systemctl --user restart local-ai-node`, потом `lenovo/firewall.sh <Tailscale-IP рабочего места>` — правила встанут на `tailscale0`.
+- `cluster.env`: Tailscale-адреса узлов (`tailscale ip -4` на них).
+- ACL Tailscale — главная защита в этой схеме: только рабочее место → оба узла, `tcp:8080` и `tcp:22`. Общее правило «всем всё» убери, иначе оно откроет 8080 и SSH всем устройствам.
+
+`lenovo/setup.sh` по-прежнему ставит Tailscale из apt (ключ сверяется по отпечатку) и, если в него не вошли, ждёт входа (`tailscale up --ssh`). В конце он печатает Tailscale-адрес, но при `BIND=lan` в `cluster.env` нужен адрес в домашней сети.
 
 ## Передать кластер другому человеку
 
@@ -175,7 +217,7 @@ flowchart TD
 3. В `cluster.env` он вписывает адреса своих узлов и `MAC_SLOTS`/`LENOVO_SLOTS`, равные `SLOTS` на узлах.
 4. Если у него другое железо, подбери `CTX`/`SLOTS` по разделу «Память, скорость, диск» и проверь `delegate bench`.
 5. Claude Code: `claude/install.sh` ставит skill `local-team` и правило архитектора. Без них Claude не знает протокол delegate.
-6. ACL Tailscale настраивается в его аккаунте (раздел «Безопасность»).
+6. Адреса, файрволы и `LAN_ADDR` — под его домашнюю сеть (раздел «Сеть»): адреса из этого README у него будут другими.
 7. Перед первой настоящей задачей стоит прогнать малую задачу с готовым тестом и посмотреть отчёт и панель.
 
 ## Облако в репозитории
@@ -313,7 +355,9 @@ delegate queue add --goal spec.md --test "cd pkg && python -m pytest -q tests/te
 
 | Переменная | По умолчанию | Зачем |
 |---|---|---|
-| `BIND` | `tailscale` | `local` — слушать только 127.0.0.1 (проверка на самом узле) |
+| `BIND` | `lan` | адрес в домашней сети (интерфейс `LAN_IF`); `tailscale` — Tailscale-адрес, прежняя схема; `local` — только 127.0.0.1 (проверка на самом узле) |
+| `LAN_IF` | `en0` | интерфейс домашней сети (en0 — Wi-Fi), другой — например `LAN_IF=en1` |
+| `LAN_ADDR` | не задан | домашний адрес: с другим адресом узел не стартует (раздел «Сеть») |
 | `CTX`, `SLOTS` | `65536`, `2` | контекст делится между слотами. На слот нужно **не меньше 64K**: ход агента доходит до 50–55K токенов, и меньший слот отвечает `exceeds the available context size`. Рабочие варианты: `SLOTS=1 CTX=98304` (без поднятия лимита, одна задача за раз на полной скорости) или `SLOTS=2 CTX=131072` (нужен `wired-limit`, возможен своп) |
 | `KV_TYPE` | `q8_0` | тип KV-кэша; `f16` точнее, но вдвое больше |
 | `REASONING`, `THINK_BUDGET` | `medium`, `2048` | глубина рассуждений Qwen3.8 и потолок рассуждений на один ход агента (`-1` — без потолка) |
@@ -332,6 +376,8 @@ Environment=MODEL_CHOICE=fast
 | Переменная | По умолчанию | Зачем |
 |---|---|---|
 | `MODEL_CHOICE` | `flash-next` | `fast` — Qwen3.6-35B-A3B (быстрее, слабее), `laguna` — Laguna S 2.1 (запасной). Сначала скачай: `LENOVO_MODELS="flash-next fast laguna" lenovo/setup.sh` |
+| `BIND` | `lan` | адрес в домашней сети; `tailscale` — Tailscale-адрес, прежняя схема. `HOST=<адрес>` перекрывает `BIND` |
+| `LAN_ADDR` | не задан | как на Mac: с другим адресом узел не стартует, systemd пробует снова через 15 с |
 | `CTX`, `SLOTS` | `131072`, `2` | 2 × 64K |
 | `KV_TYPE`, `REASONING`, `THINK_BUDGET` | `q8_0`, `medium`, `2048` | как на Mac; `REASONING` — только для Flash-Next |
 | `SPEC` | `ngram-mod` | как на Mac: правки файлов 6.2 → 15.9 ток/с; `none` — выключить |
@@ -344,7 +390,7 @@ Environment=MODEL_CHOICE=fast
 
 Слоты узлов должны совпадать с `MAC_SLOTS` и `LENOVO_SLOTS` в `cluster.env`. Два слота делят скорость генерации узла пополам.
 
-После правки скриптов узлов скопируй их на узел (`scp mac/node.sh m2max:local-ai/mac/`) и перезапусти: `mac/node.sh autostart on` или `systemctl --user restart local-ai-node`. Затем проверь `delegate bench`.
+После правки скриптов узлов скопируй их на узел (`scp mac/node.sh m2max:local-ai/mac/`) и перезапусти: `LAN_ADDR=<адрес M2 Max> mac/node.sh autostart on` или `systemctl --user restart local-ai-node`. Затем проверь `delegate bench`.
 
 ## Память, скорость, диск
 
@@ -405,7 +451,8 @@ sudo pmset -a disablesleep 1                       # не спать и с за�
 - **Lenovo не отвечает**: `ssh lenovo journalctl --user -u local-ai-node -n 50`.
 - **Lenovo падает при обработке длинного промпта** (CUDA `MUL_MAT_ID failed`, llama.cpp #29847): попробуй `UBATCH=256` или `MODEL_CHOICE=fast`.
 - **Lenovo медленный**: `free -g` — если RAM не хватает, n-gram-таблица постоянно читается с диска. Уменьши `CACHE_RAM` и `CTX`.
-- **`delegate status`: HTTP 401** — ключи на машинах различаются, скопируй заново (шаг 3). **Нет соединения** — проверь ACL и `sudo ufw status numbered` на Lenovo.
+- **`delegate status`: HTTP 401** — ключи на машинах различаются, скопируй заново (шаг 3). **Нет соединения** — проверь адреса в `cluster.env` и файрволы: `sudo ufw status numbered` на Lenovo, `sudo pfctl -a com.apple/local-ai -s rules` на M2 Max. Если сменился адрес рабочего места, повтори оба файрвола (раздел «Сеть»).
+- **Узел не стартует: «в чужой сети узел не слушает»** — адрес узла не совпал с `LAN_ADDR`: узел не дома или адрес сменился. На Mac проверь, что выбрана локация `local-ai`. Новый адрес узла — это новый `LAN_ADDR` и новая строка в `cluster.env`.
 - **Прокси NVIDIA**: `workstation/gateway.sh logs`.
   - 429 — превышен лимит 40 запросов в минуту.
   - 451 — сервис недоступен из этой сети или региона (так отвечал 2026-10-02 при проверке из сети автора). Без NVIDIA работают `mac` и `lenovo`.
@@ -421,7 +468,7 @@ sudo pmset -a disablesleep 1                       # не спать и с за�
 
 - **Ключи** лежат в `~/.config/local-ai`: каталог 700, файлы 600. Скрипты отказываются работать с ключом, если у него другие права, это симлинк или он чужой. Ключ кластера один на оба `llama-server` и на прокси.
 - **llama-server** отвечает только с ключом.
-  - Слушает только Tailscale-адрес узла.
+  - Слушает только адрес узла в домашней сети (`BIND=lan`), с `LAN_ADDR` — только дома.
   - Веб-интерфейс выключен, `--tools` не включается, CORS — только localhost.
   - Окружение очищено: `LLAMA_ARG_*`, облачные ключи и прочие переменные профиля в сервер не попадают.
 - **LiteLLM** слушает только 127.0.0.1.
@@ -439,26 +486,19 @@ sudo pmset -a disablesleep 1                       # не спать и с за�
   - по сети ходит только на localhost.
 
   Перед каждым прогоном delegate снимает список портов, уже слушающих на loopback, и закрывает их все. На macOS он берёт `netstat`: тот видит и сокеты других пользователей. Закрываются и порты самого кластера. В итоге код исполнителя не дотянется до Postgres, Redis, adb и прочих служб на рабочем месте, а серверы, которые поднимают сами тесты, работают. Если сканирование не удалось, тесты не запускаются вовсе.
-- **Файрвол Lenovo** (`lenovo/firewall.sh <IP>`, повторный запуск заменяет правила): ufw пускает на 8080 только рабочее место.
-  - По умолчанию tailscaled ставит в начало `INPUT` правило «принять всё с tailscale0», и ufw такой трафик не видит. Поэтому скрипт переводит Tailscale в `--netfilter-mode=nodivert`.
-  - Tailscale SSH обслуживает сам tailscaled, на него это не влияет.
-  - Откат: `sudo tailscale set --netfilter-mode=on`, правила `local-ai` удаляются через `sudo ufw status numbered` и `sudo ufw delete N`.
-- **ACL Tailscale** — главная защита. Фильтр применяет tailscaled на самом узле, в том числе на M2 Max, где ufw нет. Admin console → Access controls:
-  ```jsonc
-  {
-    "grants": [
-      // только рабочее место -> оба узла: llama-server и SSH
-      {"src": ["100.64.0.1"], "dst": ["100.64.0.3", "100.64.0.2"], "ip": ["tcp:8080", "tcp:22"]},
-      // ...остальные твои правила. Общее {"src": ["*"], "dst": ["*"], "ip": ["*"]} убери или сузь,
-      // иначе оно снова откроет 8080 и SSH всем устройствам
-    ],
-    "ssh": [
-      // Tailscale SSH на Lenovo: только свои устройства; по сети порт 22 открыт только рабочему месту
-      {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]},
-    ],
-  }
-  ```
-  `100.64.0.1` — рабочее место, `100.64.0.3` — M2 Max, `100.64.0.2` — Lenovo; подставь свои адреса из `tailscale ip -4`.
+- **Трафик к узлам — открытый HTTP в домашней сети.** Это компромисс, который выбрал владелец кластера. Ключ API (заголовок `Authorization: Bearer`), код и промпты прочитает любой, кто может слушать домашний Wi-Fi. Остаются три рубежа:
+  - ключ API: без него узел не отвечает;
+  - файрвол на каждом узле: порт 8080 открыт только адресу рабочего места;
+  - `LAN_ADDR`: в чужой сети узел не слушает.
+- **Адреса** — из пула DHCP роутера, закреплены вручную на самих машинах, роутер о них не знает. Пока ноутбук не дома, роутер может выдать его адрес другому устройству. Тогда адреса конфликтуют: чужое устройство с адресом рабочего места пройдёт файрволы узлов (останется ключ API), а устройство с адресом узла может получить запросы delegate вместе с ключом.
+- **Файрвол Lenovo** (`lenovo/firewall.sh <IP рабочего места>`): ufw на интерфейсе, через который виден адрес рабочего места, пускает на 8080 только рабочее место и открывает ему SSH. Интерфейс можно задать: `LAN_IF=<имя>`.
+  - Повтор заменяет правила `local-ai` только на этом интерфейсе. Если ufw был выключен, скрипт включает его с запретом входящих по умолчанию.
+  - Откат: правила `local-ai` удаляются через `sudo ufw status numbered` и `sudo ufw delete N`.
+  - Tailscale-адрес рабочего места (100.64.0.0/10) — прежняя схема: правила на `tailscale0`, а Tailscale переводится в `--netfilter-mode=nodivert`. Иначе tailscaled принимает весь трафик с `tailscale0` раньше ufw. Откат: `sudo tailscale set --netfilter-mode=on`.
+- **Файрвол M2 Max** (`sudo mac/firewall.sh <IP рабочего места>`): встроенный файрвол macOS фильтрует программы, а не адреса, поэтому pf. На 8080 пускает только рабочее место на `LAN_IF` и сам узел через lo0. SSH скрипт не трогает.
+  - Правила лежат в якоре `com.apple/local-ai`, `/etc/pf.conf` не меняется.
+  - LaunchDaemon `local.local-ai.pf` ставит их при загрузке и раз в 5 минут: возвращает, если система перечитала `/etc/pf.conf`, и включает pf, если тот выключен.
+  - Снять: `sudo mac/firewall.sh --off`. pf остаётся включённым: его могли включить и другие программы.
 - **Цепочка поставок**: всё закреплено в `versions.env` — тег и коммит llama.cpp, коммиты моделей и шаблона, sha256 загрузок, отпечаток ключа Tailscale, версии Python-пакетов. Исправленный chat template проверяется по sha256 при каждом старте узла: подменённый шаблон — это постоянная prompt-инъекция.
 
 ## Версии
@@ -477,7 +517,7 @@ sudo pmset -a disablesleep 1                       # не спать и с за�
 | huggingface_hub | `1.33.0` | `uvx`, то же ограничение по дате |
 | uv (Lenovo) | `0.12.21` | sha256 архива |
 | cuda-keyring | `1.1-1` для Ubuntu 22.04/24.04/26.04 | sha256 по версии Ubuntu |
-| Tailscale (Lenovo) | apt-репозиторий | отпечаток ключа `2596A99E…5F5868` |
+| Tailscale (Lenovo, прежняя схема; `lenovo/setup.sh` пока ставит его всегда) | apt-репозиторий | отпечаток ключа `2596A99E…5F5868` |
 
 Чтобы обновить пин:
 1. Возьми новый тег или коммит. Для моделей — `curl -s https://huggingface.co/api/models/<repo>`, поле `sha`.

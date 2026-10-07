@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Lenovo-узел: llama-server на Tailscale-адресе, без ключа API не отвечает.
+# Lenovo-узел: llama-server на адресе в домашней сети (BIND=lan), без ключа API не отвечает.
+# BIND=tailscale — прежняя схема на Tailscale-адресе; HOST=<адрес> перекрывает BIND.
 # По умолчанию Qwen3.8-Flash-Next; MODEL_CHOICE=fast — Qwen3.6-35B-A3B, MODEL_CHOICE=laguna — Laguna S 2.1.
 # Внимание, плотные слои и KV-кэш — на RTX 4050 (--fit раскладывает сам), эксперты MoE — в RAM.
 set -euo pipefail
@@ -35,7 +36,12 @@ UBATCH="${UBATCH:-1024}"
 SPEC="${SPEC:-ngram-mod}"
 # Запас VRAM для --fit, МиБ: по умолчанию 1024 оставляет 1.5 ГБ пустыми; 128 — больше экспертов на GPU, генерация +11%.
 FIT_TARGET="${FIT_TARGET:-128}"
-HOST="${HOST:-$(tailscale ip -4 2>/dev/null | head -1 || true)}"
+BIND="${BIND:-lan}"
+case "$BIND" in
+  lan) HOST="${HOST:-$(lan_ipv4)}" ;;
+  tailscale) HOST="${HOST:-$(tailscale_ipv4)}" ;;
+  *) die "BIND=$BIND: нужно lan или tailscale" ;;
+esac
 # По потоку на каждое P-ядро гибридного Intel, с жёсткой привязкой: E-ядра тормозят общий шаг генерации.
 # Замер на Core Ultra 9 185H: prefill +10%; 12 потоков (с HT) или 14 (с E-ядрами) генерируют на 8% медленнее.
 CPU_PIN="${CPU_PIN:-1}"
@@ -68,7 +74,10 @@ cpu_mask() {
   printf '%X\n' "$mask"
 }
 
-[ -n "$HOST" ] || die "нет Tailscale-адреса: sudo tailscale up"
+[ -n "$HOST" ] || die "BIND=$BIND: не нашёл адрес — нет сети или Tailscale не поднят"
+# LAN_ADDR — домашний адрес: в чужой сети узел не слушает (systemd перезапустит его, когда ноутбук вернётся домой)
+[ "$BIND" != lan ] || [ -z "${LAN_ADDR:-}" ] || [ "$HOST" = "$LAN_ADDR" ] ||
+  die "BIND=lan: адрес $HOST, а не домашний $LAN_ADDR — в чужой сети узел не слушает"
 [ -x "$LLAMA_SERVER" ] || die "нет $LLAMA_SERVER — запусти lenovo/setup.sh"
 require_llama_version "$LLAMA_SERVER"
 select_lenovo_model "$MODEL_CHOICE"

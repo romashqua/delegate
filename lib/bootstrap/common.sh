@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Общие функции bootstrap.sh: вопросы, ключ кластера, метка роли, адреса Tailscale, HTTP-проверки.
-# Нужны ROOT и lib/common.sh (step, warn, die, file_mode, require_secret_file, read_secret, tailscale_cli).
+# Нужны ROOT и lib/common.sh (step, warn, die, file_mode, require_secret_file, read_secret, tailscale_cli, lan_ipv4).
 # Совместимо с bash 3.2. Ключи не печатаются и не попадают в argv других программ.
 
 # shellcheck disable=SC2034  # NVIDIA_KEY_FILE, NODE_PORT и KEY_CHANGED читают workstation.sh, nodes.sh, check.sh
@@ -98,14 +98,6 @@ save_role() {
 
 is_ipv4() { printf '%s' "$1" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
 
-# 100.64.0.0/10: второй октет 64..127
-is_tailscale_ipv4() {
-  local o2
-  is_ipv4 "$1" || return 1
-  o2="$(printf '%s' "$1" | cut -d. -f2)"
-  [ "$o2" -ge 64 ] && [ "$o2" -le 127 ]
-}
-
 # Имя машины в Tailscale или IPv4 -> IPv4
 resolve_ts_addr() {
   local name="$1" ts ip
@@ -192,10 +184,3 @@ ensure_node_key() {
   paste_key
 }
 
-tailscale_hint() {
-  if [ -z "$(tailscale_cli)" ]; then
-    echo "нет Tailscale"
-  else
-    echo "Tailscale не подключён: войди в Tailscale"
-  fi
-}

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# ./bootstrap.sh mac-node и ./bootstrap.sh lenovo-node: узлы с llama-server на Tailscale-адресе.
+# ./bootstrap.sh mac-node и ./bootstrap.sh lenovo-node: узлы с llama-server на адресе в домашней сети (BIND=lan).
 # Нужны lib/common.sh и lib/bootstrap/common.sh. Совместимо с bash 3.2.
 
 MAC_WIRED_PLIST=/Library/LaunchDaemons/local.local-ai.wired-limit.plist
@@ -19,14 +19,14 @@ run_setup_script() {
 
 node_summary() {
   local label="$1" flag="$2" ip
-  ip="$(tailscale_ipv4)"
+  ip="$(lan_ipv4)"
   step "[7/7] Адрес узла"
   if [ -z "$ip" ]; then
-    warn "нет Tailscale-адреса: $(tailscale_hint)"
+    warn "нет адреса в домашней сети: узел не в сети?"
     return 0
   fi
   cat <<EOF
-Tailscale-адрес $label: $ip
+Адрес $label в домашней сети: $ip (закрепить: lenovo/static-ip.sh или sudo mac/static-ip.sh)
 На рабочем месте:  ./bootstrap.sh workstation --skip-setup $flag $ip
                    (впишет $ip:$NODE_PORT в cluster.env)
 Проверка здесь:    ./bootstrap.sh check
@@ -40,10 +40,10 @@ mac_prerequisites() {
   is_macos || die "роль mac-node — для macOS"
   [ "$(uname -m)" = "arm64" ] || die "нужен Mac на Apple Silicon"
   require_cmds "brew:установи Homebrew: https://brew.sh" "curl:входит в macOS" "git:xcode-select --install"
-  if [ -n "$(tailscale_ipv4)" ]; then
-    echo "  есть   Tailscale, адрес $(tailscale_ipv4)"
+  if [ -n "$(lan_ipv4)" ]; then
+    echo "  есть   адрес в домашней сети $(lan_ipv4)"
   else
-    warn "$(tailscale_hint): узел слушает Tailscale-адрес, без него он не запустится"
+    warn "у ${LAN_IF:-en0} нет адреса: узел слушает адрес в домашней сети, без него он не запустится"
   fi
 }
 
@@ -81,13 +81,13 @@ mac_power_options() {
 }
 
 mac_start_node() {
-  step "[5/7] Запуск узла: BIND=tailscale mac/node.sh up"
-  [ -n "$(tailscale_ipv4)" ] || die "нет Tailscale-адреса: открой Tailscale, войди и запусти снова"
+  step "[5/7] Запуск узла: BIND=lan mac/node.sh up"
+  [ -n "$(lan_ipv4)" ] || die "у ${LAN_IF:-en0} нет адреса в домашней сети: подключись к сети и запусти снова"
   if [ "$KEY_CHANGED" = "1" ]; then
     echo "ключ новый: перезапускаю узел, если он работал со старым"
     "$ROOT/mac/node.sh" down
   fi
-  BIND=tailscale "$ROOT/mac/node.sh" up
+  BIND=lan "$ROOT/mac/node.sh" up
 }
 
 # bootstrap_mac_node SKIP_SETUP REPLACE_KEY
@@ -101,7 +101,9 @@ bootstrap_mac_node() {
   mac_power_options
   mac_start_node
   step "[6/7] Автозапуск при входе в систему и перезапуск при сбое (LaunchAgent)"
-  BIND=tailscale "$ROOT/mac/node.sh" autostart on
+  # LAN_ADDR: в чужой сети узел не слушает, пока Mac не вернётся домой
+  BIND=lan LAN_ADDR="$(lan_ipv4)" "$ROOT/mac/node.sh" autostart on
+  echo "Порт узла только для рабочего места: sudo $ROOT/mac/firewall.sh <IP рабочего места>"
   echo "После перезагрузки узел стартует при входе в систему: нужен вход или автоматический вход."
   echo "Выключить автозапуск: $ROOT/mac/node.sh autostart off"
   node_summary "M2 Max" --mac-host
@@ -132,7 +134,7 @@ lenovo_firewall() {
   step "[5/7] Файрвол: порт $NODE_PORT только для рабочего места"
   saved="$(kv_get "$MARKER_FILE" WORKSTATION_IP)"
   if [ -z "$input" ]; then
-    input="$(ask_line "Tailscale-имя или IP рабочего места (на нём: tailscale ip -4)${saved:+ [$saved]}: ")"
+    input="$(ask_line "IP рабочего места в домашней сети (на нём: ipconfig getifaddr en0)${saved:+ [$saved]}: ")"
     input="${input:-$saved}"
   fi
   if [ -z "$input" ]; then
@@ -140,7 +142,6 @@ lenovo_firewall() {
     return 0
   fi
   ip="$(resolve_ts_addr "$input")"
-  is_tailscale_ipv4 "$ip" || die "$ip — не Tailscale-адрес (100.64.0.0/10)"
   "$ROOT/lenovo/firewall.sh" "$ip"
   kv_set "$MARKER_FILE" WORKSTATION_IP "$ip"
 }
@@ -189,8 +190,8 @@ lenovo_service() {
   else
     systemctl --user enable --now "$LENOVO_UNIT"
   fi
-  host="$(tailscale ip -4 2>/dev/null | head -1 || true)"
-  [ -n "$host" ] || die "нет Tailscale-адреса: sudo tailscale up"
+  host="$(lan_ipv4)"
+  [ -n "$host" ] || die "нет адреса в домашней сети: ноутбук не в сети?"
   lenovo_wait_ready "http://$host:$NODE_PORT/health"
 }
 

@@ -111,6 +111,27 @@ tailscale_ipv4() {
   "$ts" ip -4 2>/dev/null | head -1 || true
 }
 
+# Адрес в домашней сети. Linux: адрес, с которого идёт трафик к шлюзу маршрута по умолчанию.
+# macOS: адрес LAN_IF (en0 — Wi-Fi), потому что маршрут по умолчанию на рабочем месте может идти через VPN (utun).
+lan_ipv4() {
+  local gw
+  if [ "$(uname -s)" = Darwin ]; then
+    ipconfig getifaddr "${LAN_IF:-en0}" 2>/dev/null || true
+    return 0
+  fi
+  gw="$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+  [ -n "$gw" ] || return 0
+  ip -4 -o route get "$gw" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
+# Интерфейс, через который идёт lan_ipv4 (Linux): для правил ufw
+lan_iface() {
+  local gw
+  gw="$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+  [ -n "$gw" ] || return 0
+  ip -4 -o route get "$gw" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p'
+}
+
 # Оставляет в окружении дочерних процессов только безопасный минимум. Так LLAMA_ARG_*, LITELLM_*,
 # DATABASE_URL и облачные ключи из профиля не попадут в серверы. export -n, а не unset:
 # переменные скрипта (PORT, KEY_FILE...) сохраняют значения, даже если пользователь их экспортировал.

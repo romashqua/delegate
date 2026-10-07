@@ -24,8 +24,8 @@ ws_prerequisites() {
   else
     warn "нет Claude Code CLI: исполнители delegate работают через claude -p"
   fi
-  ip="$(tailscale_ipv4)"
-  if [ -n "$ip" ]; then echo "  есть   Tailscale, адрес $ip"; else warn "$(tailscale_hint) — узлы не будут видны"; fi
+  ip="$(lan_ipv4)"
+  if [ -n "$ip" ]; then echo "  есть   адрес в домашней сети $ip"; else warn "у ${LAN_IF:-en0} нет адреса — узлы не будут видны"; fi
 }
 
 ws_run_setup() {
@@ -48,7 +48,7 @@ ws_set_node() {
   if [ -z "$input" ]; then
     shown="${current:-пусто}"
     [ "$current" != "$example" ] || shown="$current — пример из шаблона, не настроен"
-    input="$(ask_line "$label: имя в Tailscale или IP (сейчас $shown; Enter — оставить): ")"
+    input="$(ask_line "$label: IP в домашней сети (сейчас $shown; Enter — оставить): ")"
   fi
   if [ -z "$input" ]; then
     if [ -z "$current" ] || [ "$current" = "$example" ]; then
@@ -67,7 +67,6 @@ ws_set_node() {
   esac
   printf '%s' "$port" | grep -Eq '^[0-9]{1,5}$' || die "$var: порт «${port}» — не число"
   addr="$(resolve_ts_addr "$input")"
-  is_tailscale_ipv4 "$addr" || warn "$addr — не Tailscale-адрес (100.64.0.0/10), а узел слушает только Tailscale"
   if [ "$addr:$port" = "$current" ]; then
     echo "$var=$current — без изменений"
     return 0
@@ -193,11 +192,11 @@ ws_claude_install() {
 
 ws_summary() {
   local ip
-  ip="$(tailscale_ipv4)"
+  ip="$(lan_ipv4)"
   step "Дальше"
   cat <<EOF
 На M2 Max:   cd ~/local-ai && ./bootstrap.sh mac-node
-На Lenovo:   cd ~/local-ai && ./bootstrap.sh lenovo-node --workstation-ip ${ip:-<tailscale ip -4 на этом Mac>}
+На Lenovo:   cd ~/local-ai && ./bootstrap.sh lenovo-node --workstation-ip ${ip:-<ipconfig getifaddr en0 на этом Mac>}
 Потом здесь: ./bootstrap.sh workstation --skip-setup --mac-host <имя M2 Max> --lenovo-host <имя Lenovo>
              (или просто delegate status, если адреса узлов уже в cluster.env)
 Проверка любой машины: ./bootstrap.sh check
