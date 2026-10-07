@@ -29,6 +29,36 @@ def test_wrapper_execs_delegate_with_an_empty_environment_and_fixed_arguments():
     assert "$" not in text  # no arguments or variables from the caller reach delegate
 
 
+def test_wrapper_bakes_the_given_path_quoted():
+    text = wrapper_script("/py/bin/python3", Path("/d/delegate.py"), Path("/e"), "R1", Path("/Users/u"),
+                          path="/opt/homebrew/bin:/my tools/bin:/usr/bin")
+
+    assert " PATH='/opt/homebrew/bin:/my tools/bin:/usr/bin' /py/bin/python3 " in text.splitlines()[-1]
+
+
+def test_trusted_path_keeps_only_absolute_entries():
+    path = worker_test.trusted_path({"PATH": "/opt/homebrew/bin::.:bin:~/go/bin:/usr/bin"})
+
+    assert path == "/opt/homebrew/bin:/usr/bin"
+
+
+@pytest.mark.parametrize("environ", [{}, {"PATH": ""}, {"PATH": ".:bin"}])
+def test_trusted_path_falls_back_to_the_safe_path(environ):
+    assert worker_test.trusted_path(environ) == worker_test.SAFE_PATH
+
+
+def test_write_wrapper_bakes_delegates_own_path(tmp_path, monkeypatch):
+    """The pipeline's test step runs with delegate's PATH (the autopilot's has /opt/homebrew/bin): the
+    worker's wrapper must find the same toolchains, or `go test` fails there with `go: command not found`."""
+    monkeypatch.setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text("")
+
+    text = write_wrapper(tmp_path / "run", "R3", env_file).read_text()
+
+    assert " PATH=/opt/homebrew/bin:/usr/bin:/bin " in text
+
+
 def test_write_wrapper_is_owner_only_and_executable(tmp_path):
     env_file = tmp_path / "cluster.env"
     env_file.write_text("")

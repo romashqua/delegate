@@ -4,11 +4,12 @@ its sandbox (sandbox.excludedCommands, exact text, no arguments): it runs the ru
 test sandbox, with the same profile, environment allowlist and port denials as the pipeline's test step."""
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from . import gitops
 from .config import Backend, ClusterConfig
@@ -26,20 +27,29 @@ SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 ACTIVE_PHASES = frozenset({"running", "question"})
 
 
-def wrapper_script(python: str, entry: Path, env_file: Path, run_id: str, home: Path) -> str:
-    """`env -i` and `python -I`: nothing from the worker's environment reaches delegate outside the sandbox."""
+def trusted_path(environ: Mapping[str, str]) -> str:
+    """Delegate's own PATH minus relative entries, SAFE_PATH if none is left. The pipeline's test step runs
+    with this PATH (the autopilot LaunchAgent's has /opt/homebrew/bin), so the wrapper finds the same `go`."""
+    dirs = [entry for entry in environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
+    return os.pathsep.join(dirs) or SAFE_PATH
+
+
+def wrapper_script(python: str, entry: Path, env_file: Path, run_id: str, home: Path, path: str = SAFE_PATH) -> str:
+    """`env -i` and `python -I`: nothing from the worker's environment reaches delegate outside the sandbox.
+    PATH is baked in when delegate writes the wrapper, never read from the caller."""
     argv = [python, "-I", str(entry), "--env-file", str(env_file), "worker-test", run_id]
     return (
         "#!/bin/sh\n"
         "# delegate: the worker's acceptance tests, run in delegate's test sandbox\n"
-        f"exec /usr/bin/env -i HOME={shlex.quote(str(home))} PATH={SAFE_PATH} {shlex.join(argv)}\n"
+        f"exec /usr/bin/env -i HOME={shlex.quote(str(home))} PATH={shlex.quote(path)} {shlex.join(argv)}\n"
     )
 
 
 def write_wrapper(folder: Path, run_id: str, env_file: Path) -> Path:
     """In the run folder: the worker's sandboxed Bash can neither read nor write it."""
     path = folder / WRAPPER_NAME
-    write_private(path, wrapper_script(sys.executable, DELEGATE_ENTRY, env_file.resolve(), run_id, Path.home()))
+    write_private(path, wrapper_script(sys.executable, DELEGATE_ENTRY, env_file.resolve(), run_id, Path.home(),
+                                       trusted_path(os.environ)))
     path.chmod(0o700)
     return path
 
