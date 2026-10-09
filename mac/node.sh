@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Mac-узел (MacBook Pro M2 Max, 32 ГБ, 400 ГБ/с): llama-server с Qwen3.8-27B UD-Q4_K_XL.
+# Mac-узел (MacBook Pro M2 Max, 32 ГБ, 400 ГБ/с): Qwen3.8-27B на llama-server или MTPLX.
 # Команды: up | down | status | logs | run | autostart on|off|status. Совместим с bash 3.2 из macOS.
+#   ENGINE=llama    (по умолчанию) llama-server, GGUF UD-Q4_K_XL.
+#   ENGINE=mtplx    MTPLX (MLX, родное MTP) со сборкой Bare-Speed: генерация ×2 при том же prefill,
+#                   префикс переиспользуется между ходами агента до 64k. Один запрос за раз (MAC_SLOTS=1).
 #   BIND=lan        (по умолчанию) слушает адрес этого Mac в домашней сети (LAN_IF, по умолчанию en0):
 #                   delegate работает на рабочем месте, там в cluster.env MAC_NODE=<этот адрес>:8080.
 #                   Доступ — по ключу API и pf (mac/firewall.sh): порт открыт только рабочему месту.
@@ -32,7 +35,7 @@ AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 AGENT_LOG="$STATE_DIR/mac-node-agent.log"
 AGENT_THROTTLE_S=30
 # Настройки узла, которые autostart on переносит в LaunchAgent, если они заданы в окружении
-AGENT_ENV_VARS="CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP SPEC CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER KEY_FILE MAC_MODEL PORT LAN_IF LAN_ADDR"
+AGENT_ENV_VARS="ENGINE CTX SLOTS KV_TYPE REASONING THINK_BUDGET MTP SPEC CACHE_RAM CTX_CHECKPOINTS MODELS_DIR LLAMA_SERVER MTPLX_BIN MTPLX_MODEL KEY_FILE MAC_MODEL PORT LAN_IF LAN_ADDR"
 
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 MODEL="$MODELS_DIR/qwen3.8-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf"
@@ -41,6 +44,12 @@ KEY_FILE="${KEY_FILE:-$HOME/.config/local-ai/api_key}"
 MODEL_ALIAS="${MAC_MODEL:-qwen3.8-27b}" # = MAC_MODEL в cluster.env на рабочем месте
 PORT="${PORT:-8080}"
 BIND="${BIND:-lan}"
+ENGINE="${ENGINE:-llama}"
+# MTPLX ставится в отдельное окружение (uv venv): pip-пакет mtplx, Homebrew на Xcode 15 его не собирает.
+MTPLX_BIN="${MTPLX_BIN:-$HOME/mtplx-venv/bin/mtplx}"
+# Bare-Speed, а не Optimized-Speed: на 32 ГБ у Optimized (веса 20.7 ГБ) после ~20k контекста память
+# не держит префикс и каждый ход агента читается заново (226 с на 24k); Bare (15.2 ГБ) держит до 64k.
+MTPLX_MODEL="${MTPLX_MODEL:-$HOME/mtplx-models/Qwen3.8-27B-MTPLX-Bare-Speed}"
 
 # Память M2 Max 32 ГБ: GPU по умолчанию может занять ~22.9 ГБ (recommendedMaxWorkingSetSize).
 #   веса 17.6 ГБ + KV q8_0 (34 КБ/токен: 16 слоёв внимания × 4 KV-головы × 256) + состояние
@@ -62,6 +71,34 @@ CACHE_RAM="${CACHE_RAM:-1024}"   # МиБ RAM под кэш промптов в�
 # На Lenovo правка файла ускорилась ×2.6 (lenovo/serve.sh). none — выключить.
 SPEC="${SPEC:-ngram-mod}"
 CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-4}"
+
+case "$ENGINE" in
+  llama) NODE_PROC=llama-server ;;
+  mtplx) NODE_PROC=mtplx ;; # mtplx serve сразу делает exec в python -m mtplx.server.openai (тот же pid)
+  *) die "ENGINE=$ENGINE: нужно llama или mtplx" ;;
+esac
+
+# Какой сервер узла сейчас жив по pid-файлу (движок мог смениться): печатает его шаблон процесса.
+running_proc() {
+  local proc
+  for proc in llama-server mtplx; do
+    if is_running "$NODE_PID" "$proc"; then
+      printf '%s\n' "$proc"
+      return 0
+    fi
+  done
+  return 1
+}
+
+stop_node() {
+  local proc
+  if proc="$(running_proc)"; then
+    stop_pidfile "$NODE_PID" "$proc" "Mac-узел"
+  else
+    rm -f "$NODE_PID"
+    echo "Mac-узел не запущен"
+  fi
+}
 
 llama_server_bin() {
   if [ -n "${LLAMA_SERVER:-}" ]; then
@@ -94,7 +131,16 @@ bind_host() {
   esac
 }
 
-# Не спать, пока жив llama-server: -d экран, -i простой, -m диск, -s система (от сети), -u «пользователь активен».
+# /health с ключом узла: MTPLX без ключа отвечает 401, llama-server заголовок не мешает.
+# Заголовок идёт через stdin, а не argv, чтобы ключ не был виден в ps.
+health_ok() {
+  printf 'Authorization: Bearer %s\n' "$(read_secret "$KEY_FILE")" | curl -fsS -H @- "$1" >/dev/null 2>&1
+}
+
+# MTPLX при старте печатает ссылку на веб-чат с ключом в адресе (?mtplx_api_key=...): в лог она идёт без ключа.
+redact_key() { sed -l -E 's/(mtplx_api_key=)[^&[:space:]]+/\1<redacted>/g'; }
+
+# Не спать, пока жив сервер: -d экран, -i простой, -m диск, -s система (от сети), -u «пользователь активен».
 keep_awake() {
   if is_running "$AWAKE_PID" caffeinate; then return 0; fi
   nohup caffeinate -dimsu -w "$(cat "$NODE_PID")" </dev/null >/dev/null 2>&1 &
@@ -103,8 +149,15 @@ keep_awake() {
 
 # Проверки и аргументы сервера: заполняет NODE_HOST, NODE_BIN и NODE_ARGS.
 prepare_node() {
-  local template
   NODE_HOST="$(bind_host)"
+  case "$ENGINE" in
+    llama) prepare_llama ;;
+    mtplx) prepare_mtplx ;;
+  esac
+}
+
+prepare_llama() {
+  local template
   NODE_BIN="$(llama_server_bin)"
   [ -n "$NODE_BIN" ] || die "нет llama-server — запусти mac/setup.sh"
   require_llama_version "$NODE_BIN"
@@ -140,26 +193,94 @@ prepare_node() {
   fi
 }
 
+# Память MTPLX Bare-Speed на M2 Max 32 ГБ: веса 15.2 ГБ, бюджет движка 24 ГБ (75% RAM).
+#   --allow-swap: без него запрос длиннее расчётного окна (~20k при q8) получает 507; на деле 64k
+#     идёт без роста свопа, а банк сессий (до ~5.8 ГБ) держит префиксы ходов агента.
+#   --ssd-session-cache on: префиксы вытесненных сессий ложатся на SSD и читаются оттуда, а не заново.
+#   --paged-kv-quantization q8: KV как у llama (q8_0); q4 на 48k падал allocation_failure.
+# Потолок рассуждений — переменная MTPLX_THINKING_BUDGET (в MTPLX он выключен по умолчанию).
+prepare_mtplx() {
+  local kv reasoning
+  NODE_BIN="$MTPLX_BIN"
+  [ -x "$NODE_BIN" ] || die "нет MTPLX $NODE_BIN — поставь: uv venv ~/mtplx-venv && uv pip install --python ~/mtplx-venv mtplx"
+  [ -f "$MTPLX_MODEL/config.json" ] || die "нет модели MTPLX в $MTPLX_MODEL"
+  require_secret_file "$KEY_FILE"
+  [ "$SLOTS" = "1" ] || warn "ENGINE=mtplx отвечает на один запрос за раз (SLOTS=$SLOTS не действует): MAC_SLOTS=1 в cluster.env"
+  case "$KV_TYPE" in
+    q8_0) kv=q8 ;;
+    q4_0) kv=q4 ;;
+    f16) kv=off ;;
+    *) die "KV_TYPE=$KV_TYPE: у MTPLX только q8_0, q4_0 или f16" ;;
+  esac
+  case "$REASONING" in
+    none) reasoning=(--reasoning off) ;;
+    low | medium | xhigh) reasoning=(--reasoning-effort "$REASONING") ;;
+    high | max) reasoning=(--reasoning-effort xhigh) ;;
+    *) die "REASONING=$REASONING: нужно none, low, medium или xhigh" ;;
+  esac
+  # Семплинг — режим thinking из карточки Qwen3.8-27B, как у llama-server.
+  NODE_ARGS=(
+    serve --model "$MTPLX_MODEL" --model-id "$MODEL_ALIAS"
+    --host "$NODE_HOST" --port "$PORT" --api-key-file "$KEY_FILE"
+    --context-window "$CTX" --allow-swap --paged-kv-quantization "$kv" --ssd-session-cache on
+    "${reasoning[@]}"
+    --default-temperature 1.0 --default-top-p 0.95 --default-top-k 20 --default-presence-penalty 0
+    --yes
+  )
+}
+
+# После scrub_env: окружение сервера — только то, что ему нужно.
+engine_env() {
+  [ "$ENGINE" = mtplx ] || return 0
+  export HF_HUB_OFFLINE=1   # модель локальная: в сеть за ней не ходить
+  export PYTHONUNBUFFERED=1 # вывод в трубу redact_key — построчно, а не блоками по 8 КБ
+  if [ "$THINK_BUDGET" -gt 0 ] 2>/dev/null; then export MTPLX_THINKING_BUDGET="$THINK_BUDGET"; fi
+}
+
+# exec сервера в этом процессе (pid сохраняется); вывод MTPLX идёт в лог через redact_key.
+exec_node() {
+  local log="$1"
+  scrub_env
+  engine_env
+  if [ "$ENGINE" = mtplx ]; then
+    exec > >(redact_key >>"$log") 2>&1
+    exec nohup "$NODE_BIN" "${NODE_ARGS[@]}" </dev/null
+  fi
+  exec nohup "$NODE_BIN" "${NODE_ARGS[@]}" </dev/null >>"$log" 2>&1
+}
+
+wait_node_ready() {
+  local url="$1" waited=0
+  until health_ok "$url"; do
+    if ! kill -0 "$(cat "$NODE_PID")" 2>/dev/null; then
+      tail -20 "$NODE_LOG" >&2
+      rm -f "$NODE_PID"
+      die "$NODE_PROC упал при старте (хвост лога выше, полный: $NODE_LOG)"
+    fi
+    [ "$waited" -lt "$READY_TIMEOUT_S" ] || die "$NODE_PROC не поднялся за ${READY_TIMEOUT_S} с, см. $NODE_LOG"
+    sleep "$POLL_S"
+    waited=$((waited + POLL_S))
+  done
+}
+
 start_node() {
-  if is_running "$NODE_PID" llama-server; then
+  if running_proc >/dev/null; then
     echo "Mac-узел уже запущен (pid $(cat "$NODE_PID"))"
     return 0
   fi
   prepare_node
-  (
-    scrub_env
-    exec nohup "$NODE_BIN" "${NODE_ARGS[@]}" </dev/null >"$NODE_LOG" 2>&1
-  ) &
+  : >"$NODE_LOG"
+  (exec_node "$NODE_LOG") &
   echo $! >"$NODE_PID"
-  wait_ready "http://$NODE_HOST:$PORT/health" "$NODE_PID" "$NODE_LOG" llama-server
-  echo "Mac-узел готов: http://$NODE_HOST:$PORT ($MODEL_ALIAS, ctx $CTX × $SLOTS, reasoning=$REASONING)"
+  wait_node_ready "http://$NODE_HOST:$PORT/health"
+  echo "Mac-узел готов: http://$NODE_HOST:$PORT ($ENGINE, $MODEL_ALIAS, ctx $CTX, reasoning=$REASONING)"
 }
 
 # Для launchd: pid этого процесса становится pid llama-server (exec), caffeinate ждёт его.
 # Лог дописывается, чтобы причина падения не пропала при перезапуске.
 run_foreground() {
   prepare_state_dir
-  if is_running "$NODE_PID" llama-server; then
+  if running_proc >/dev/null; then
     echo "Mac-узел уже запущен (pid $(cat "$NODE_PID")): второй экземпляр не нужен"
     exit 0
   fi
@@ -167,9 +288,8 @@ run_foreground() {
   echo $$ >"$NODE_PID"
   keep_awake
   if [ "$(file_size "$NODE_LOG")" -ge "$LOG_ROTATE_BYTES" ]; then mv -f "$NODE_LOG" "$NODE_LOG.1"; fi
-  echo "Mac-узел: llama-server на $NODE_HOST:$PORT (pid $$), лог $NODE_LOG"
-  scrub_env
-  exec "$NODE_BIN" "${NODE_ARGS[@]}" </dev/null >>"$NODE_LOG" 2>&1
+  echo "Mac-узел: $NODE_PROC на $NODE_HOST:$PORT (pid $$), лог $NODE_LOG"
+  exec_node "$NODE_LOG"
 }
 
 agent_target() { printf 'gui/%s/%s\n' "$(id -u)" "$AGENT_LABEL"; }
@@ -177,7 +297,7 @@ agent_loaded() { launchctl print "$(agent_target)" >/dev/null 2>&1; }
 
 wait_agent_ready() {
   local url="$1" waited=0
-  until curl -fsS "$url" >/dev/null 2>&1; do
+  until health_ok "$url"; do
     if [ "$waited" -ge "$READY_TIMEOUT_S" ]; then
       tail -n 20 "$AGENT_LOG" "$NODE_LOG" >&2 2>/dev/null || true
       die "узел не поднялся за ${READY_TIMEOUT_S} с; логи: $NODE_LOG и $AGENT_LOG"
@@ -200,6 +320,7 @@ up_agent() {
   LAN_IF="$(agent_env LAN_IF "${LAN_IF:-}")"
   LAN_ADDR="$(agent_env LAN_ADDR "${LAN_ADDR:-}")"
   PORT="$(agent_env PORT "$PORT")"
+  KEY_FILE="$(agent_env KEY_FILE "$KEY_FILE")"
   [ "$BIND" != local ] || die "автозапуск слушает сетевой адрес; для BIND=local сначала: $0 autostart off"
   agent_loaded || launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
   launchctl kickstart "$(agent_target)"
@@ -217,8 +338,11 @@ require_plist_safe() {
 
 write_agent_plist() {
   local file="$1" bin path name value env_xml=""
-  bin="$(llama_server_bin)"
-  [ -n "$bin" ] || die "нет llama-server — запусти mac/setup.sh"
+  case "$ENGINE" in
+    llama) bin="$(llama_server_bin)" ;;
+    mtplx) bin="$MTPLX_BIN" ;;
+  esac
+  [ -n "$bin" ] && [ -x "$bin" ] || die "нет сервера для ENGINE=$ENGINE — запусти mac/setup.sh или поставь MTPLX"
   path="$(dirname "$bin"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   require_plist_safe ROOT "$ROOT"
   require_plist_safe HOME "$HOME"
@@ -284,9 +408,9 @@ autostart_on() {
   fi
   if agent_loaded; then launchctl bootout "$(agent_target)" || true; fi
   # Узел, запущенный через up до автозапуска, передаётся launchd: два сервера на одном порту не уживутся.
-  if is_running "$NODE_PID" llama-server; then
+  if running_proc >/dev/null; then
     echo "перезапускаю узел под launchd"
-    stop_pidfile "$NODE_PID" llama-server "Mac-узел"
+    stop_node
   fi
   stop_pidfile "$AWAKE_PID" caffeinate "caffeinate" >/dev/null
   install -m 644 "$tmp" "$AGENT_PLIST"
@@ -298,7 +422,7 @@ autostart_on() {
 autostart_off() {
   if agent_loaded; then launchctl bootout "$(agent_target)" || warn "launchctl bootout не удался"; fi
   rm -f "$AGENT_PLIST"
-  stop_pidfile "$NODE_PID" llama-server "Mac-узел"
+  stop_node
   stop_pidfile "$AWAKE_PID" caffeinate "caffeinate"
   echo "автозапуск выключен. Запуск вручную: $0 up"
 }
@@ -340,12 +464,17 @@ down() {
     launchctl bootout "$(agent_target)" || warn "launchctl bootout не удался"
     echo "launchd: узел остановлен до следующего входа в систему (запуск сейчас: $0 up)"
   fi
-  stop_pidfile "$NODE_PID" llama-server "Mac-узел"
+  stop_node
   stop_pidfile "$AWAKE_PID" caffeinate "caffeinate"
 }
 
 status() {
-  print_status "$NODE_PID" llama-server "llama-server" "порт $PORT ($MODEL_ALIAS, BIND=$BIND)"
+  local proc
+  if proc="$(running_proc)"; then
+    echo "$proc: pid $(cat "$NODE_PID"), порт $PORT ($MODEL_ALIAS, BIND=$BIND)"
+  else
+    echo "Mac-узел: не запущен"
+  fi
   print_status "$AWAKE_PID" caffeinate "caffeinate" "сон запрещён"
   autostart_status || true
 }
@@ -358,7 +487,7 @@ case "${1:-}" in
   run) run_foreground ;;
   autostart) autostart "${2:-}" ;;
   *)
-    echo "usage: [BIND=lan|tailscale|local] $0 up|down|status|logs|run|autostart on|off|status" >&2
+    echo "usage: [ENGINE=llama|mtplx] [BIND=lan|tailscale|local] $0 up|down|status|logs|run|autostart on|off|status" >&2
     exit 2
     ;;
 esac

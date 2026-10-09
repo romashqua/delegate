@@ -40,16 +40,24 @@ def http_json(url: str, *, headers: Mapping[str, str], timeout: float, payload: 
         return json.loads(response.read().decode("utf-8"))
 
 
-def _http_ok(url: str, timeout: float) -> str | None:
-    """Health endpoints of llama-server and LiteLLM need no key; returns an error text or None."""
+def _http_ok(url: str, timeout: float, key: str | None = None) -> str | None:
+    """GET a health endpoint, with the Bearer key when given; returns an error text or None."""
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
     try:
-        with urllib.request.urlopen(urllib.request.Request(url), timeout=timeout) as response:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
             response.read()
     except urllib.error.HTTPError as exc:
         return f"HTTP {exc.code}"
     except NETWORK_ERRORS as exc:
         return str(getattr(exc, "reason", exc)) or type(exc).__name__
     return None
+
+
+def node_engine(backend: Backend, key: str, timeout: float) -> str:
+    """"mtplx" or "llama" by the node's /health body: MTPLX reports its generation_mode, llama-server only a
+    status. Raises the NETWORK_ERRORS or ValueError of http_json."""
+    reply = http_json(f"{backend.base_url}/health", headers={"Authorization": f"Bearer {key}"}, timeout=timeout)
+    return "mtplx" if isinstance(reply, dict) and "generation_mode" in reply else "llama"
 
 
 def _upstream_error(backend: Backend, key: str, timeout: float) -> str | None:
@@ -95,10 +103,20 @@ def _cached_upstream(backend: Backend, timeout: float, contact: bool) -> str | N
     return error
 
 
+def _node_key(backend: Backend) -> str | None:
+    """llama-server answers /health without a key, MTPLX only with one; an unreadable key is reported by the run."""
+    if backend.cloud:
+        return None
+    try:
+        return load_key(backend.key_file)
+    except DelegateError:
+        return None
+
+
 def probe_backend(backend: Backend, timeout: float = PROBE_TIMEOUT_S, upstream: bool = True) -> Probe:
     """upstream=False: only the local gateway is contacted (a repo without cloud opt-in); a fresh
     cached upstream verdict is still reported."""
-    error = _http_ok(f"{backend.base_url}{backend.health_path}", timeout)
+    error = _http_ok(f"{backend.base_url}{backend.health_path}", timeout, _node_key(backend))
     if error is None and backend.cloud:
         error = _cached_upstream(backend, timeout, contact=upstream)
         if error is None and not upstream:

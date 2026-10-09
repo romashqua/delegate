@@ -9,7 +9,8 @@ import pytest
 
 from conftest import write_cluster_env
 from localai import cli, commands
-from localai.bench import BENCH_TIMEOUT_S, IM_END, IM_START, bench_node, bench_prompt, parse_timings, summarize_runs
+from localai.bench import (BENCH_TIMEOUT_S, IM_END, IM_START, bench_node, bench_prompt, parse_mtplx_stats,
+                           parse_timings, summarize_runs)
 from localai.config import Backend
 from localai.errors import DelegateError
 
@@ -17,9 +18,15 @@ TIMINGS = {"prompt_n": 1747, "prompt_per_second": 111.734, "predicted_n": 512, "
 MTP_TIMINGS = {**TIMINGS, "draft_n": 349, "draft_n_accepted": 336}
 
 
+MTPLX_STATS = {"prompt_tokens": 1760, "cached_tokens": 0, "new_prefill_tokens": 1760, "completion_tokens": 256,
+               "prefill_tok_s": 92.41, "decode_tok_s": 19.87, "drafted_tokens": 300, "accepted_drafts": 270}
+MTPLX_HEALTH = {"ok": True, "model": "qwen3.8-27b", "generation_mode": "mtp", "runtime_mode": "turbo MTP"}
+
+
 class _Llama(BaseHTTPRequestHandler):
     def do_GET(self):
-        self._send({"status": "ok"})
+        self.server.gets.append({"path": self.path, "headers": dict(self.headers)})
+        self._send(self.server.health)
 
     def do_POST(self):
         server = self.server
@@ -47,11 +54,13 @@ class _Llama(BaseHTTPRequestHandler):
 def llama():
     servers = []
 
-    def start(reply=None, replies=()):
+    def start(reply=None, replies=(), health=None):
         server = ThreadingHTTPServer(("127.0.0.1", 0), _Llama)
         server.reply = reply if reply is not None else {"content": "def test(): pass", "timings": TIMINGS}
         server.replies = list(replies)
+        server.health = health if health is not None else {"status": "ok"}
         server.posts = []
+        server.gets = []
         server.host_port = f"127.0.0.1:{server.server_address[1]}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -188,6 +197,44 @@ def test_bench_node_reports_dead_node_as_error(dead_host_port):
                       cloud=False, health_path="/health")
 
     assert "error" in bench_node(backend, "k", gen=64, runs=1, timeout=2)
+
+
+# --- MTPLX ----------------------------------------------------------------------------------------------------
+
+def test_parse_mtplx_stats_maps_to_the_llama_shape():
+    assert parse_mtplx_stats({"mtplx_stats": MTPLX_STATS}) == {
+        "prompt_n": 1760, "prefill_tps": 92.41, "gen_n": 256, "gen_tps": 19.87,
+        "draft_n": 300, "draft_accepted": 270, "draft_rate": 0.9,
+    }
+
+
+@pytest.mark.parametrize("reply", [
+    None, {}, {"mtplx_stats": None}, {"mtplx_stats": {**MTPLX_STATS, "decode_tok_s": None}},
+    {"mtplx_stats": {**MTPLX_STATS, "prefill_tok_s": -1}},
+])
+def test_parse_mtplx_stats_rejects_malformed_replies(reply):
+    with pytest.raises(DelegateError, match="mtplx_stats"):
+        parse_mtplx_stats(reply)
+
+
+def test_bench_node_on_mtplx_uses_completions_with_a_fresh_prefix_per_run(llama):
+    server = llama(reply={"choices": [{"text": "x"}], "mtplx_stats": MTPLX_STATS}, health=MTPLX_HEALTH)
+
+    result = bench_node(_backend(server), "secret-key", gen=64, runs=2, timeout=10)
+
+    assert result["engine"] == "mtplx" and result["gen_tps"] == 19.87 and result["draft_rate"] == 0.9
+    assert server.gets[0]["headers"]["Authorization"] == "Bearer secret-key"
+    assert [p["path"] for p in server.posts] == ["/v1/completions", "/v1/completions"]
+    first, second = (p["body"] for p in server.posts)
+    assert (first["model"], first["max_tokens"], first["temperature"]) == ("qwen3.8-27b", 64, 0)
+    assert first["prompt"] != second["prompt"]  # MTPLX has no cache_prompt=false: a new prefix forces a full prefill
+    assert first["prompt"].startswith(f"{IM_START}user\n") and "def parse_turns" in first["prompt"]
+
+
+def test_bench_node_on_llama_reports_its_engine(llama):
+    result = bench_node(_backend(llama()), "k", gen=64, runs=1, timeout=10)
+
+    assert result["engine"] == "llama"
 
 
 def test_timeout_constant():

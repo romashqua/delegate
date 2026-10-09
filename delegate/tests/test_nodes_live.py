@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from localai.config import Backend
-from localai.nodes_live import LiveSampler, NodeSample, SlotSample, fetch_node, node_view, parse_slots
+from localai.nodes_live import (LiveSampler, NodeSample, SlotSample, fetch_node, node_view, parse_mtplx_snapshot,
+                                parse_slots)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -18,6 +19,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/slots":
             body = server.slots_payload
             self._send(body if not isinstance(body, int) else {"error": "boom"}, 200 if not isinstance(body, int) else body)
+        elif self.path == "/v1/mtplx/snapshot" and server.snapshot is not None:
+            self._send(server.snapshot)
         else:
             self._send({"error": "not found"}, 404)
 
@@ -37,6 +40,7 @@ class SlotsServer(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.slots_payload = []
+        self.snapshot = None
         self.requests = []
 
     @property
@@ -118,6 +122,46 @@ def test_fetch_node_sends_bearer_key_and_parses_slots(slots_server, tmp_path):
     request = slots_server.requests[0]
     assert request["path"] == "/slots" and request["auth"] == "Bearer gw-key-123"
     assert sample.slots == (SlotSample(0, 65536, True, 2851, 38),)
+
+
+def _in_flight(request_id="chatcmpl-abc", completion_tokens=116):
+    progress = {} if completion_tokens is None else {"completion_tokens": completion_tokens, "decode_tok_s": 24.9}
+    return {"request_id": request_id, "prompt_tokens": 4123, "last_progress": progress, "cancelled": False}
+
+
+def test_parse_mtplx_snapshot_idle_node_is_one_free_slot():
+    assert parse_mtplx_snapshot({"context_window": 65536, "in_flight": []}) == (SlotSample(0, 65536, False, None, 0),)
+
+
+def test_parse_mtplx_snapshot_requests_become_busy_slots_with_stable_tasks():
+    snapshot = {"context_window": 65536, "in_flight": [_in_flight(), _in_flight("chatcmpl-def", None)]}
+
+    first, second = parse_mtplx_snapshot(snapshot), parse_mtplx_snapshot(snapshot)
+
+    assert first == second
+    assert [(s.id, s.n_ctx, s.processing, s.decoded) for s in first] == [(0, 65536, True, 116), (1, 65536, True, 0)]
+    assert first[0].task is not None and first[0].task >= 0 and first[0].task != first[1].task
+
+
+@pytest.mark.parametrize("payload", [
+    None, [], {"in_flight": []}, {"context_window": 65536}, {"context_window": "big", "in_flight": []},
+    {"context_window": 65536, "in_flight": [{"last_progress": {}}]},
+    {"context_window": 65536, "in_flight": ["x"]},
+])
+def test_parse_mtplx_snapshot_rejects_wrong_shape(payload):
+    with pytest.raises(ValueError):
+        parse_mtplx_snapshot(payload)
+
+
+def test_fetch_node_falls_back_to_mtplx_snapshot_when_slots_is_missing(slots_server, tmp_path):
+    slots_server.slots_payload = 404
+    slots_server.snapshot = {"context_window": 65536, "in_flight": [_in_flight()]}
+
+    sample = fetch_node(_backend("mac", slots_server.url, _key(tmp_path)))
+
+    assert sample.ok and sample.slots[0].decoded == 116 and sample.slots[0].processing
+    assert [r["path"] for r in slots_server.requests] == ["/slots", "/v1/mtplx/snapshot"]
+    assert all(r["auth"] == "Bearer gw-key-123" for r in slots_server.requests)
 
 
 def test_fetch_node_reports_unreachable_node_without_key(slots_server, tmp_path):

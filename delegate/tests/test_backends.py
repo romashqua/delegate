@@ -24,6 +24,23 @@ def test_llama_server_health_marks_backend_healthy(fake_backend):
     assert server.requests[0]["path"] == "/health"
 
 
+def test_local_node_health_carries_the_node_key(fake_backend, tmp_path):
+    server = fake_backend()
+
+    probe_backend(_backend("mac", server.url, key_file=_key(tmp_path)))
+
+    assert server.requests[0]["headers"].get("Authorization") == "Bearer gw-key"
+
+
+def test_local_node_health_without_readable_key_still_probes(fake_backend, tmp_path):
+    server = fake_backend()
+
+    probe = probe_backend(_backend("mac", server.url, key_file=tmp_path / "nokey"))
+
+    assert probe.healthy
+    assert "Authorization" not in server.requests[0]["headers"]
+
+
 def test_litellm_liveliness_plus_one_token_upstream_ping(fake_backend, tmp_path):
     server = fake_backend("pong")
 

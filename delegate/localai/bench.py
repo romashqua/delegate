@@ -1,12 +1,13 @@
-"""`delegate bench`: one fixed code prompt to a local llama-server, the `timings` of its replies and their medians."""
+"""`delegate bench`: one fixed code prompt to a local node (llama-server or MTPLX), its speeds and their medians."""
 from __future__ import annotations
 
 import json
 import os
 import statistics
+import uuid
 from pathlib import Path
 
-from .backends import NETWORK_ERRORS, http_json
+from .backends import NETWORK_ERRORS, http_json, node_engine
 from .config import Backend
 from .errors import DelegateError
 from .paths import bench_log
@@ -21,30 +22,44 @@ HISTORY_LIMIT = 50  # bench records the panel and bench_history return
 MAX_HISTORY_BYTES = 1_000_000  # a huge bench.jsonl is read only from its tail
 
 
-def bench_prompt() -> str:
+def bench_prompt(nonce: str = "") -> str:
     """Qwen chat prompt asking for pytest tests of turns.py, its source in a code block. The same text on every
-    call; thinking is closed in advance, so all of n_predict goes to the answer."""
+    call with the same nonce; thinking is closed in advance, so all of n_predict goes to the answer."""
     source = Path(__file__).with_name("turns.py").read_text(encoding="utf-8")
+    run_line = f"Bench run {nonce}.\n" if nonce else ""
     return (
-        f"{IM_START}user\n"
+        f"{IM_START}user\n{run_line}"
         "Write pytest tests for this Python module, localai/turns.py: cover every function and its edge cases.\n\n"
         f"```python\n{source.rstrip()}\n```"
         f"{IM_END}\n{IM_START}assistant\n<think>\n\n</think>\n\n"
     )
 
 
-def _number(timings: dict, name: str) -> int | float:
+def _number(timings: dict, name: str, where: str = "timings") -> int | float:
     """A JSON number in 0..MAX_VALUE: NaN fails the comparison and inf exceeds the bound; bool is an int
     to Python, but not a number here."""
     value = timings.get(name)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_VALUE:
-        raise DelegateError(f"timings.{name}: нужно конечное число >= 0, получено {value!r}")
+        raise DelegateError(f"{where}.{name}: нужно конечное число >= 0, получено {value!r}")
     return value
 
 
-def _draft_count(timings: dict, name: str) -> int | None:
+def _draft_count(timings: dict, name: str, where: str = "timings") -> int | None:
     """llama-server reports draft counters only when the node drafts (MTP); a present one must be valid."""
-    return int(_number(timings, name)) if name in timings else None
+    return int(_number(timings, name, where)) if name in timings else None
+
+
+def _speeds(prompt_n: int, prefill_tps: float, gen_n: int, gen_tps: float,
+            drafted: int | None, accepted: int | None) -> dict:
+    return {
+        "prompt_n": prompt_n,
+        "prefill_tps": round(prefill_tps, 2),
+        "gen_n": gen_n,
+        "gen_tps": round(gen_tps, 2),
+        "draft_n": drafted,
+        "draft_accepted": accepted,
+        "draft_rate": round(accepted / drafted, 3) if drafted and accepted is not None else None,
+    }
 
 
 def parse_timings(reply: object) -> dict:
@@ -52,16 +67,25 @@ def parse_timings(reply: object) -> dict:
     timings = reply.get("timings") if isinstance(reply, dict) else None
     if not isinstance(timings, dict):
         raise DelegateError("в ответе /completion нет объекта timings")
-    drafted, accepted = _draft_count(timings, "draft_n"), _draft_count(timings, "draft_n_accepted")
-    return {
-        "prompt_n": int(_number(timings, "prompt_n")),
-        "prefill_tps": round(_number(timings, "prompt_per_second"), 2),
-        "gen_n": int(_number(timings, "predicted_n")),
-        "gen_tps": round(_number(timings, "predicted_per_second"), 2),
-        "draft_n": drafted,
-        "draft_accepted": accepted,
-        "draft_rate": round(accepted / drafted, 3) if drafted and accepted is not None else None,
-    }
+    return _speeds(
+        int(_number(timings, "prompt_n")), _number(timings, "prompt_per_second"),
+        int(_number(timings, "predicted_n")), _number(timings, "predicted_per_second"),
+        _draft_count(timings, "draft_n"), _draft_count(timings, "draft_n_accepted"),
+    )
+
+
+def parse_mtplx_stats(reply: object) -> dict:
+    """The same counts and speeds from the `mtplx_stats` of an MTPLX /v1/completions reply; DelegateError if
+    malformed. Prefill counts only the tokens actually read, not the cached ones."""
+    stats = reply.get("mtplx_stats") if isinstance(reply, dict) else None
+    if not isinstance(stats, dict):
+        raise DelegateError("в ответе MTPLX нет объекта mtplx_stats")
+    where = "mtplx_stats"
+    return _speeds(
+        int(_number(stats, "new_prefill_tokens", where)), _number(stats, "prefill_tok_s", where),
+        int(_number(stats, "completion_tokens", where)), _number(stats, "decode_tok_s", where),
+        _draft_count(stats, "drafted_tokens", where), _draft_count(stats, "accepted_drafts", where),
+    )
 
 
 def summarize_runs(runs: list[dict]) -> dict:
@@ -77,20 +101,33 @@ def summarize_runs(runs: list[dict]) -> dict:
     }
 
 
-def bench_node(backend: Backend, key: str, gen: int, runs: int, timeout: float) -> dict:
-    """`runs` identical greedy /completion requests in a row, without the prompt cache so every run pays the
-    full prefill; a network, HTTP, JSON or timings error is returned as {"error": ...}, never raised."""
-    node = {"node": backend.name, "model": backend.model}
-    url, headers = f"{backend.base_url}/completion", {"Authorization": f"Bearer {key}"}
+def _llama_run(backend: Backend, headers: dict, gen: int, timeout: float) -> dict:
+    """One greedy /completion without the prompt cache, so the run pays the full prefill."""
     payload = {"prompt": bench_prompt(), "n_predict": gen, "temperature": 0, "cache_prompt": False}
+    return parse_timings(http_json(f"{backend.base_url}/completion", headers=headers, timeout=timeout, payload=payload))
+
+
+def _mtplx_run(backend: Backend, headers: dict, gen: int, timeout: float) -> dict:
+    """One greedy /v1/completions. MTPLX cannot skip its prefix cache per request: a new first line makes
+    the whole prompt new, so the run pays the full prefill like on llama-server."""
+    payload = {"model": backend.model, "prompt": bench_prompt(uuid.uuid4().hex), "max_tokens": gen, "temperature": 0}
+    return parse_mtplx_stats(http_json(f"{backend.base_url}/v1/completions", headers=headers, timeout=timeout,
+                                       payload=payload))
+
+
+def bench_node(backend: Backend, key: str, gen: int, runs: int, timeout: float) -> dict:
+    """`runs` greedy requests in a row with the same code prompt, each paying the full prefill; the engine is
+    told by /health. A network, HTTP, JSON or stats error is returned as {"error": ...}, never raised."""
+    node = {"node": backend.name, "model": backend.model}
+    headers = {"Authorization": f"Bearer {key}"}
     try:
-        results = [
-            parse_timings(http_json(url, headers=headers, timeout=timeout, payload=payload)) for _ in range(runs)
-        ]
+        engine = node_engine(backend, key, timeout)
+        run = _mtplx_run if engine == "mtplx" else _llama_run
+        results = [run(backend, headers, gen, timeout) for _ in range(runs)]
     except (*NETWORK_ERRORS, ValueError, DelegateError) as exc:
         text = str(exc) or type(exc).__name__  # urllib never puts the key into a message; scrub it anyway
         return {**node, "error": text.replace(key, "***") if key else text}
-    return {**node, "results": results, **summarize_runs(results)}
+    return {**node, "engine": engine, "results": results, **summarize_runs(results)}
 
 
 def _history_node(node: dict) -> dict:
@@ -100,8 +137,8 @@ def _history_node(node: dict) -> dict:
     elif "skipped" in node:
         keys = ("node", "model", "skipped")
     else:
-        keys = ("node", "model", "gen_tps", "prefill_tps", "draft_rate")
-    return {key: node[key] for key in keys}
+        keys = ("node", "model", "engine", "gen_tps", "prefill_tps", "draft_rate")
+    return {key: node[key] for key in keys if key in node}
 
 
 def record_bench(report: dict, now: float) -> None:

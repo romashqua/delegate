@@ -1,11 +1,14 @@
-"""Live view of llama-server slots: which slots are generating right now and at what tok/s.
+"""Live view of node slots: which slots are generating right now and at what tok/s.
 
 llama-server serves `GET /slots` behind a Bearer key; speed is the growth of `n_decoded`
-between two polls of the same task. The delegate web panel shows this, it is not logged.
+between two polls of the same task. MTPLX has no /slots: its requests in flight from
+`GET /v1/mtplx/snapshot` are shown as slots. The delegate web panel shows this, it is not logged.
 """
 from __future__ import annotations
 
+import hashlib
 import threading
+import urllib.error
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -99,20 +102,56 @@ def _decoded(next_token: object) -> int:
     return value if _is_int(value) and value >= 0 else 0
 
 
+def _request_task(request_id: object) -> int:
+    """A stable non-negative task number for an MTPLX request id, so speed is measured within one request."""
+    if not isinstance(request_id, str) or not request_id:
+        raise ValueError("MTPLX: у запроса нет request_id")
+    return int(hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:12], 16)
+
+
+def _in_flight_slot(index: int, n_ctx: int, elem: object) -> SlotSample:
+    if not isinstance(elem, dict):
+        raise ValueError(f"MTPLX: запрос в работе не объект, получено {type(elem).__name__}")
+    progress = elem.get("last_progress")
+    decoded = progress.get("completion_tokens", 0) if isinstance(progress, dict) else 0
+    return SlotSample(index, n_ctx, True, _request_task(elem.get("request_id")),
+                      decoded if _is_int(decoded) and decoded >= 0 else 0)
+
+
+def parse_mtplx_snapshot(payload: object) -> tuple[SlotSample, ...]:
+    """MTPLX requests in flight as busy slots (one per request); an idle node is one free slot."""
+    if not isinstance(payload, dict):
+        raise ValueError(f"MTPLX: нужен JSON-объект, получено {type(payload).__name__}")
+    n_ctx, in_flight = payload.get("context_window"), payload.get("in_flight")
+    if not _is_int(n_ctx) or n_ctx < 0:
+        raise ValueError("MTPLX: context_window должно быть целым >= 0")
+    if not isinstance(in_flight, list):
+        raise ValueError("MTPLX: in_flight должен быть массивом")
+    if not in_flight:
+        return (SlotSample(0, n_ctx, False, None, 0),)
+    return tuple(_in_flight_slot(i, n_ctx, elem) for i, elem in enumerate(in_flight))
+
+
+def _get_slots(base_url: str, headers: dict, timeout: float) -> tuple[SlotSample, ...]:
+    """llama-server /slots; on its 404 the node is MTPLX and its snapshot is read instead."""
+    try:
+        return parse_slots(http_json(f"{base_url}/slots", headers=headers, timeout=timeout))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+    return parse_mtplx_snapshot(http_json(f"{base_url}/v1/mtplx/snapshot", headers=headers, timeout=timeout))
+
+
 def fetch_node(backend: Backend, timeout: float = SLOTS_TIMEOUT_S) -> NodeSample:
-    """GET {base_url}/slots with the Bearer key; network/HTTP/JSON/key errors become ok=False,
-    and the key never ends up in the error text."""
+    """GET {base_url}/slots (or the MTPLX snapshot) with the Bearer key; network/HTTP/JSON/key errors
+    become ok=False, and the key never ends up in the error text."""
     if backend.cloud:
         return NodeSample(backend.name, 0.0, False, CLOUD_ERROR, ())
     key = ""
     try:
         key = load_key(backend.key_file)
-        payload = http_json(
-            f"{backend.base_url}/slots",
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=timeout,
-        )
-        return NodeSample(backend.name, time.monotonic(), True, None, parse_slots(payload))
+        slots = _get_slots(backend.base_url, {"Authorization": f"Bearer {key}"}, timeout)
+        return NodeSample(backend.name, time.monotonic(), True, None, slots)
     except (DelegateError, *NETWORK_ERRORS, ValueError, RecursionError) as exc:  # RecursionError: nested JSON
         return _failed(backend.name, key, exc)
 
