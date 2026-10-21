@@ -8,7 +8,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from . import gitops
+from . import gitops, test_guard
 from .claude_cli import ClaudeReply, run_claude, worker_argv, worker_env
 from .errors import DelegateError
 from .paths import tmp_dir
@@ -72,6 +72,27 @@ def _integrity(state: RunState) -> tuple[str, ...]:
     return ()
 
 
+def _weakened_tests(state: RunState, wt: Path, changed: tuple[str, ...]) -> tuple[str, ...]:
+    """Deleted test files, removed test functions, added skips in this round (unless the step allows it)."""
+    if state.request.allow_test_removal:
+        return ()
+    return test_guard.check_tests(
+        (p, _old_text(wt, state.head, p), _new_text(wt / p)) for p in changed
+    )
+
+
+def _old_text(wt: Path, rev: str, path: str) -> str | None:
+    old = gitops.show_file(wt, rev, path)
+    return old.decode("utf-8", errors="replace") if old is not None else None
+
+
+def _new_text(path: Path) -> str | None:
+    """Current worktree text; None when the file is gone (a deleted or replaced test file)."""
+    if path.is_file() and not path.is_symlink():
+        return path.read_text(encoding="utf-8", errors="replace")
+    return None
+
+
 def _tests(ctx: RunContext, state: RunState, index: int) -> TestOutcome:
     try:
         box = run_test_box(state, ctx.backends)
@@ -120,6 +141,9 @@ def finish_round(ctx: RunContext, state: RunState, reply: ClaudeReply, by: str, 
     check, _ = check_scope(ctx.scope, wt, dict(state.baseline), dict(state.read_hashes))
     if check.violations:
         return _stopped(state, replace(blank, violations=check.violations))
+    weakened = _weakened_tests(state, wt, check.changed)
+    if weakened:
+        return _stopped(state, replace(blank, violations=weakened))
     commit = gitops.commit_paths(wt, check.changed, f"local-ai {state.run_id}: {by} round {blank.index}")
     head = commit or state.head
     rechecked = recheck and not commit and head != state.base_commit

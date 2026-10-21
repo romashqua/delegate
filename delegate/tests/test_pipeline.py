@@ -530,3 +530,69 @@ def test_stopped_worker_without_progress_is_not_continued(repo, cluster, fake_ba
 
     assert report["status"] == "error" and "таймаут" in report["error"]
     assert len(fake_claude.calls("worker")) == 1
+
+
+def _commit_test_file(repo):
+    (repo / "test_calc.py").write_text("def test_add():\n    assert True\n")
+    git(repo, "add", "test_calc.py")
+    git(repo, "commit", "-qm", "add test")
+
+
+def test_weakened_tests_deleted_test_file_stops_without_commit(repo, cluster, fake_backend, fake_claude):
+    _commit_test_file(repo)
+    mac = fake_backend()
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY}, "delete": ["test_calc.py"]}])
+
+    state, report = _start(cluster(mac, fake_backend()), repo, scope=("calc.py", "test_calc.py"))
+
+    assert report["status"] == "scope_violation"
+    assert "test_calc.py: ослабление тестов: удалён файл тестов" in report["outside_scope"]
+    assert state.head == state.base_commit
+    assert mac.posts() == []
+
+
+def test_weakened_tests_added_skip_stops(repo, cluster, fake_backend, fake_claude):
+    _commit_test_file(repo)
+    mac = fake_backend()
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY, "test_calc.py": "@pytest.mark.skip\ndef test_add():\n    assert True\n"}}])
+
+    state, report = _start(cluster(mac, fake_backend()), repo, scope=("calc.py", "test_calc.py"))
+
+    assert report["status"] == "scope_violation"
+    assert "test_calc.py: ослабление тестов: добавлен пропуск (было 0, стало 1)" in report["outside_scope"]
+    assert state.head == state.base_commit
+    assert mac.posts() == []
+
+
+def test_weakened_tests_removed_function_stops(repo, cluster, fake_backend, fake_claude):
+    _commit_test_file(repo)
+    mac = fake_backend()
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY, "test_calc.py": "def helper():\n    assert True\n"}}])
+
+    state, report = _start(cluster(mac, fake_backend()), repo, scope=("calc.py", "test_calc.py"))
+
+    assert report["status"] == "scope_violation"
+    assert any("удалены test_add" in reason for reason in report["outside_scope"])
+    assert state.head == state.base_commit
+    assert mac.posts() == []
+
+
+def test_weakened_tests_are_allowed_by_the_request_flag(repo, cluster, fake_backend, fake_claude):
+    _commit_test_file(repo)
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY}, "delete": ["test_calc.py"]}])
+
+    state, report = _start(cluster(fake_backend(), fake_backend()), repo, scope=("calc.py", "test_calc.py"),
+                           allow_test_removal=True)
+
+    assert report["status"] != "scope_violation"
+    assert state.head != state.base_commit
+
+
+def test_weakened_tests_added_test_passes_the_gate(repo, cluster, fake_backend, fake_claude):
+    _commit_test_file(repo)
+    fake_claude.program(worker=[{"write": {"calc.py": GOOD_BODY, "test_calc.py": "def test_add():\n    assert True\n\n\ndef test_sub():\n    assert 2 + 3 == 5\n"}}])
+
+    state, report = _start(cluster(fake_backend(), fake_backend()), repo, scope=("calc.py", "test_calc.py"))
+
+    assert report["status"] != "scope_violation"
+    assert state.head != state.base_commit
