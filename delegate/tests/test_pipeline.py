@@ -233,6 +233,55 @@ def test_uncommitted_read_file_is_copied_into_worktree(repo, cluster, fake_backe
     assert "docs/design.md" not in report["changed_files"]
 
 
+def _step_branch(repo, name="step-1"):
+    """A previous step's branch: one committed file and its own design.md; main stays on its branch."""
+    main = git(repo, "symbolic-ref", "--short", "HEAD").strip()
+    git(repo, "checkout", "-q", "-b", name)
+    (repo / "step1.py").write_text("STEP = 1\n")
+    (repo / "docs" / "design.md").write_text("design of step 1\n")
+    git(repo, "add", "step1.py", "docs/design.md")
+    git(repo, "commit", "-q", "-m", "step 1")
+    git(repo, "checkout", "-q", main)
+    return git(repo, "rev-parse", name).strip()
+
+
+def _start_on(cfg, repo, base, **overrides):
+    request = _request(repo, **overrides)
+    scope = build_scope(repo, repo, request.scope, request.read)
+    state = pipeline.start_run(cfg, request, scope, dict(os.environ), base=base)
+    return state, build_report(state)
+
+
+def test_base_starts_run_on_previous_step_branch_and_reports_only_its_own_diff(repo, cluster, fake_backend,
+                                                                               fake_claude):
+    step1 = _step_branch(repo)
+    fake_claude.program(worker=[GOOD])
+
+    state, report = _start_on(cluster(fake_backend(), fake_backend(OK_REVIEW)), repo, "step-1")
+
+    assert report["status"] == "ok"
+    assert state.base_commit == step1 and state.base_ref == "step-1"
+    assert (Path(state.worktree) / "step1.py").read_text() == "STEP = 1\n"
+    assert report["changed_files"] == ["calc.py"]
+    assert git(repo, "merge-base", "--is-ancestor", step1, report["branch"]) == ""
+
+
+def test_base_keeps_branch_version_of_read_file_and_copies_only_missing_ones(repo, cluster, fake_backend,
+                                                                            fake_claude):
+    _step_branch(repo)
+    (repo / "docs" / "design.md").write_text("main worktree draft\n")
+    (repo / "docs" / "map.md").write_text("step map\n")  # not committed anywhere
+    fake_claude.program(worker=[GOOD])
+
+    state, report = _start_on(cluster(fake_backend(), fake_backend(OK_REVIEW)), repo, "step-1",
+                              read=("docs/design.md", "docs/map.md"))
+
+    assert report["status"] == "ok"
+    assert (Path(state.worktree) / "docs" / "design.md").read_text() == "design of step 1\n"
+    assert (Path(state.worktree) / "docs" / "map.md").read_text() == "step map\n"
+    assert not {"docs/design.md", "docs/map.md"} & set(report["changed_files"])
+
+
 def test_session_question_stops_and_answer_resumes(repo, cluster, fake_backend, fake_claude):
     cfg = cluster(fake_backend(), fake_backend())
     fake_claude.program(worker=[{"result": "Need input.\nASK_ARCHITECT: int or float?"}, GOOD])

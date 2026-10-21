@@ -61,7 +61,11 @@ def create_run(run_id: str, request: RunRequest, scope: Scope, notes: tuple[str,
     base_ref = base or gitops.current_branch(repo) or base_commit
     branch = f"local-ai/{run_id}"
     gitops.worktree_add(repo, wt, branch, base_commit)
-    read_hashes = copy_read_files(repo, wt, scope.read) if copy_read else {r: marker(wt / r) for r in scope.read}
+    # On top of a previous step (base given) the branch's own version of a --read file wins over the main worktree's;
+    # only files the base lacks (a step map in the repo, not committed) are copied in.
+    keep = base is not None
+    read_hashes = (copy_read_files(repo, wt, scope.read, keep_existing=keep) if copy_read
+                   else {r: marker(wt / r) for r in scope.read})
     state = RunState(
         run_id, request, branch, str(wt), base_commit, base_ref, base_commit, gitops.read_gitfile(wt),
         None, None, notes, None, (), (), tuple(sorted(read_hashes.items())),

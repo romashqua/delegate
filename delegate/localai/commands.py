@@ -91,8 +91,21 @@ def cmd_run(args: argparse.Namespace) -> Result:
         str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
         args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
     )
-    report = build_report(start_run(cfg, request, scope, dict(os.environ)))
+    report = build_report(start_run(cfg, request, scope, dict(os.environ), base=_base(repo, args.base)))
     return report, _exit_for(report["status"])
+
+
+def _base(repo: Path, raw: str | None) -> str | None:
+    """--base must name an existing commit before any worktree is made; '-…' would read as a git option."""
+    if raw is None:
+        return None
+    if not raw.strip() or raw.startswith("-") or "\0" in raw:
+        raise DelegateError("--base: пустая или начинается с '-'")
+    try:
+        gitops.rev_parse(repo, raw)
+    except DelegateError as exc:
+        raise DelegateError(f"--base {raw}: нет такой ветки или коммита") from exc
+    return raw
 
 
 def cmd_answer(args: argparse.Namespace) -> Result:

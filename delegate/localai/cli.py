@@ -46,6 +46,8 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
     run.add_argument("--arbiter", choices=("session", "claude"), default="session")
     run.add_argument("--scout", choices=("auto", "on", "off"), default="auto", help="auto: только для --size big")
     run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S, help="секунд на один шаг")
+    run.add_argument("--base", help="ветка или коммит, от которых стартует запуск (шаг поверх ветки прошлого шага); "
+                                    "--read из неё не перезаписываются; по умолчанию HEAD")
     run.set_defaults(handler=commands.cmd_run)
 
 

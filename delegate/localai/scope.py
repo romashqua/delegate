@@ -97,10 +97,13 @@ def check_scope(
     return ScopeCheck(changed, ignored, violations), current
 
 
-def copy_read_files(repo: Path, wt: Path, read: tuple[str, ...]) -> dict[str, str]:
-    """Bring the main worktree's version of each --read file into the run worktree; return their markers."""
+def copy_read_files(repo: Path, wt: Path, read: tuple[str, ...], keep_existing: bool = False) -> dict[str, str]:
+    """Bring the main worktree's version of each --read file into the run worktree; return their markers.
+    keep_existing: a file already in the run worktree (from its base branch) is left as is."""
     for rel in read:
         source, target = repo / rel, wt / rel
+        if keep_existing and (target.exists() or target.is_symlink()):
+            continue
         if marker(target) != marker(source):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target, follow_symlinks=False)

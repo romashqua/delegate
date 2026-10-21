@@ -89,7 +89,7 @@ def test_queue_timeout_ends_as_cluster_down(repo, cfg, fake_claude, monkeypatch)
 
 
 def test_half_created_run_is_rolled_back(repo, cfg, fake_claude, monkeypatch):
-    def broken_copy(*args):
+    def broken_copy(*args, **kwargs):
         raise DelegateError("copy failed")
 
     monkeypatch.setattr(workspace, "copy_read_files", broken_copy)
