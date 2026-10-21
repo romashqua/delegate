@@ -14,6 +14,7 @@ from .auto import MAX_PARALLEL, resume_auto, run_auto
 from .autopilot import autopilot
 from .batch import Hooks as BatchHooks, Step, run_batch
 from .backends import probe_all
+from .base_check import check_base
 from .bench import BENCH_TIMEOUT_S, bench_node, record_bench
 from .claude_cli import find_claude
 from .config import Backend, ClusterConfig, load_config, load_key
@@ -332,7 +333,8 @@ def _preflight(steps: tuple[Step, ...]) -> None:
 
 def cmd_batch(args: argparse.Namespace) -> Result:
     cfg, queue_file = _config(args), Path(args.queue)
-    hooks = BatchHooks(run_step=lambda step, base, repo: _batch_step(cfg, step, base, repo))
+    hooks = BatchHooks(run_step=lambda step, base, repo: _batch_step(cfg, step, base, repo),
+                       base_check=lambda step, base, repo: check_base(step, base, repo, cfg.backends))
     report = run_batch(queue_file, hooks, dict(os.environ), default_repo=lambda: gitops.repo_root(Path.cwd()),
                        preflight=_preflight)
     return report, EXIT_OK if report["status"] == "ok" else EXIT_ACT

@@ -3,7 +3,9 @@
 Sent as an Anthropic Messages request (POST {base}/v1/messages, Bearer key, anthropic-version),
 which llama-server and LiteLLM both accept. 429/503 (NVIDIA's 40 RPM) are retried with backoff.
 Anything but a well-formed verdict object, including HTTP and network errors, yields verdict
-"error" and never counts as approval.
+"error" and never counts as approval. A reply that is not a verdict object is asked for once more
+(the model gets its own reply back and a reminder); a second one is a format error (FORMAT_ISSUE),
+which `delegate batch` tells apart from a reviewer that did not answer at all.
 """
 from __future__ import annotations
 
@@ -22,6 +24,10 @@ VERDICTS = ("ok", "fix")
 RETRY_CODES = frozenset({429, 503})
 MAX_ATTEMPTS = 3
 MAX_BACKOFF_S = 30
+MAX_ECHO_CHARS = 4000  # the malformed reply sent back with the reminder
+FORMAT_ISSUE = "ревьюер ответил не по формату JSON-вердикта"
+FORMAT_REMINDER = ('Your reply was not a valid verdict. Answer again with the JSON object only: '
+                   '{"verdict": "ok" or "fix", "issues": ["<file>: <what is wrong and how to fix it>"]}')
 SYSTEM_PROMPT = (
     "You are a strict code reviewer. Another model changed code to implement the specification. "
     "Report only substantive problems: mismatch with the spec, bugs, missed edge cases, invented APIs, "
@@ -85,14 +91,29 @@ def build_request(backend: Backend, spec: str, diff: str, tests: str) -> dict:
     }
 
 
+def _ask(backend: Backend, headers: dict, timeout_s: float, request: dict) -> str:
+    return _message_text(_post(f"{backend.base_url}/v1/messages", headers, timeout_s, request))
+
+
+def _retry_request(request: dict, reply_text: str) -> dict:
+    """The same request; a non-empty bad reply is shown back to the model with a reminder of the format."""
+    if not reply_text.strip():
+        return request
+    turns = [{"role": "assistant", "content": reply_text[-MAX_ECHO_CHARS:]}, {"role": "user", "content": FORMAT_REMINDER}]
+    return {**request, "messages": [*request["messages"], *turns]}
+
+
 def cross_review(backend: Backend, key: str, spec: str, diff: str, tests: str, timeout_s: float) -> Review:
     headers = {"Authorization": f"Bearer {key}", "anthropic-version": ANTHROPIC_VERSION}
+    request = build_request(backend, spec, diff, tests)
     try:
-        reply = _post(f"{backend.base_url}/v1/messages", headers, timeout_s, build_request(backend, spec, diff, tests))
-        parsed = parse_verdict(_message_text(reply))
+        text = _ask(backend, headers, timeout_s, request)
+        parsed = parse_verdict(text)
+        if parsed is None:  # one more try: models often wrap the JSON in prose or stop mid-thought
+            parsed = parse_verdict(_ask(backend, headers, timeout_s, _retry_request(request, text)))
     except (*NETWORK_ERRORS, ValueError, TypeError, KeyError) as exc:
         detail = f"ревьюер не ответил: {type(exc).__name__}: {exc}"[:MAX_ISSUE_CHARS]
         return Review("error", (detail,), backend.name, backend.model)
     if parsed is None:
-        return Review("error", ("ревьюер ответил не по формату JSON-вердикта",), backend.name, backend.model)
+        return Review("error", (FORMAT_ISSUE,), backend.name, backend.model)
     return Review(parsed[0], parsed[1], backend.name, backend.model)

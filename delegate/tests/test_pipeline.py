@@ -131,6 +131,24 @@ def test_unparseable_or_failed_review_is_unreviewed_not_ok(repo, cluster, fake_b
     assert report["status"] == "unreviewed"
 
 
+@pytest.mark.parametrize(("reply", "batch_status"), [("looks fine to me", "ok"), (500, "failed")])
+def test_batch_accepts_only_a_format_failure_of_the_review_with_green_tests(
+        repo, cluster, fake_backend, fake_claude, reply, batch_status):
+    """s253: the real report of a run decides the step: a reviewer that answers twice off-format does not fail it."""
+    from localai.batch import Step, _from_report
+    from localai.batch_state import StepState
+
+    fake_claude.program(worker=[GOOD])
+    reviewer = fake_backend(reply)
+
+    _, report = _start(cluster(fake_backend(), reviewer), repo)
+
+    step = Step("A", "/s.md", ("calc.py",), (), TEST_CMD, "small", "auto", "auto", 1, "claude", "claude", "auto", 60, None)
+    assert report["status"] == "unreviewed"
+    assert _from_report(step, StepState("A", "running"), report).status == batch_status
+    assert len(reviewer.posts()) == (2 if isinstance(reply, str) else 1)
+
+
 def test_missing_reviewer_backend_is_unreviewed_with_note(repo, cluster, fake_backend, fake_claude):
     fake_claude.program(worker=[GOOD])
 

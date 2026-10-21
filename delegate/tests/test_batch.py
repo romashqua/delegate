@@ -5,8 +5,10 @@ from itertools import count
 import pytest
 
 from localai import cli
+from conftest import git
 from localai.batch import Hooks, load_queue, run_batch
 from localai.errors import DelegateError, Interrupted
+from localai.review import FORMAT_ISSUE
 
 
 @pytest.fixture
@@ -32,6 +34,7 @@ class Fake:
     def __init__(self, outcomes=None):
         self.outcomes = dict(outcomes or {})
         self.calls, self.sent, self.seen = [], [], []
+        self.extra_hooks = {}
         self.ticks = count(1000.0, 5.0)
 
     def hooks(self, queue_file):
@@ -46,7 +49,7 @@ class Fake:
             return {"status": outcome, "run_id": f"run-{step_.id}", "branch": f"local-ai/{step_.id}"}
 
         return Hooks(run_step=run_step, notify=lambda title, body, env: self.sent.append((title, body)),
-                     clock=lambda: next(self.ticks))
+                     clock=lambda: next(self.ticks), **self.extra_hooks)
 
 
 def go(queue_file, fake, **kwargs):
@@ -281,3 +284,165 @@ def test_cli_batch_reports_bad_queue_with_input_exit(tmp_path, capsys):
 
     out = json.loads(capsys.readouterr().out)
     assert code == 2 and out["status"] == "error"
+
+
+# --- reviewer verdict not in the JSON format (s253) ---
+
+def unreviewed_report(step_id="A", *, tests_passed=True, issue=FORMAT_ISSUE):
+    return {"status": "unreviewed", "run_id": f"run-{step_id}", "branch": f"local-ai/{step_id}",
+            "review": {"verdict": "error", "issues": [issue]},
+            "rounds": [{"index": 0, "commit": "abc123", "rechecked": False, "tests_passed": tests_passed}]}
+
+
+def run_with_reports(path, repo, reports):
+    fake = Fake()
+    hooks = fake.hooks(path)
+    quiet = Hooks(run_step=lambda s, b, r: reports[s.id], notify=hooks.notify, clock=hooks.clock)
+    return run_batch(path, quiet, {}, default_repo=lambda: repo)
+
+
+def test_malformed_verdict_with_green_tests_is_ok_with_a_note(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+
+    report = run_with_reports(path, repo, {"A": unreviewed_report("A"), "B": {"status": "ok", "branch": "b"}})
+
+    a = saved(path)["A"]
+    assert a["status"] == "ok" and a["report_status"] == "unreviewed"
+    assert "вердикт не по формату, test зелёный" in a["error"]
+    assert saved(path)["B"]["status"] == "ok" and report["ok"] == 2
+
+
+def test_malformed_verdict_with_red_tests_stays_failed(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+
+    run_with_reports(path, repo, {"A": unreviewed_report("A", tests_passed=False)})
+
+    assert saved(path)["A"]["status"] == "failed" and saved(path)["B"]["status"] == "skipped"
+
+
+def test_malformed_verdict_without_step_test_stays_failed(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", test=None)])
+
+    run_with_reports(path, repo, {"A": unreviewed_report("A", tests_passed=None)})
+
+    assert saved(path)["A"]["status"] == "failed"
+
+
+def test_unreviewed_for_another_reason_stays_failed(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")])
+
+    run_with_reports(path, repo, {"A": unreviewed_report("A", issue="ревьюер не ответил: URLError")})
+
+    assert saved(path)["A"]["status"] == "failed"
+
+
+# --- scope inside a git submodule is refused before the queue starts (s253) ---
+
+@pytest.fixture
+def repo_with_submodule(tmp_path):
+    sub = tmp_path / "subsrc"
+    sub.mkdir()
+    git(sub, "init", "-q", "-b", "main")
+    (sub / "lib.go").write_text("package lib\n")
+    git(sub, "add", ".")
+    git(sub, "commit", "-qm", "init")
+    root = tmp_path / "main"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / "specs").mkdir()
+    (root / "specs" / "A.md").write_text("spec\n")
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "services/web")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "with submodule")
+    return root.resolve()
+
+
+@pytest.mark.parametrize("scope", [["services/web/lib.go"], ["services/web/"], ["services/web"], ["./services/web/x/../lib.go"]])
+def test_scope_inside_submodule_is_refused_with_a_hint(tmp_path, repo_with_submodule, scope):
+    path = write_queue(tmp_path, repo_with_submodule, [step("A", scope=scope)])
+
+    with pytest.raises(DelegateError) as raised:
+        load_queue(path, lambda: repo_with_submodule)
+
+    text = str(raised.value)
+    assert "шаг A" in text and "в подмодуле services/web" in text
+    assert f"укажи repo={repo_with_submodule}/services/web" in text
+
+
+def test_scope_outside_submodule_is_accepted(tmp_path, repo_with_submodule):
+    path = write_queue(tmp_path, repo_with_submodule,
+                       [step("A", scope=["services/webish/x.go", "specs/A.md", "services/other/"])])
+
+    assert len(load_queue(path, lambda: repo_with_submodule).steps) == 1
+
+
+def test_scope_check_never_runs_a_step(tmp_path, repo_with_submodule):
+    path = write_queue(tmp_path, repo_with_submodule, [step("A"), step("B", scope=["services/web/lib.go"])])
+    fake = Fake()
+
+    with pytest.raises(DelegateError, match="шаг B"):
+        go(path, fake, repo=repo_with_submodule)
+
+    assert fake.calls == []
+
+
+# --- test on the base before the step starts (s253) ---
+
+def test_load_reads_base_red_ok_and_defaults_to_false(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base_red_ok=True)])
+
+    a, b = load_queue(path, lambda: repo).steps
+
+    assert (a.base_red_ok, b.base_red_ok) == (False, True)
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_load_rejects_non_boolean_base_red_ok(tmp_path, repo, value):
+    path = write_queue(tmp_path, repo, [step("A", base_red_ok=value)])
+
+    with pytest.raises(DelegateError, match="base_red_ok"):
+        load_queue(path, lambda: repo)
+
+
+def test_red_base_fails_the_step_without_running_the_executor(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A"), step("C")])
+    fake = Fake()
+    seen = []
+    fake.extra_hooks["base_check"] = lambda s, base, r: (seen.append((s.id, base)) or
+                                                          ("test красный на базе до шага" if s.id == "A" else None))
+
+    report = go(path, fake)
+
+    assert fake.calls == [("C", None)]
+    assert seen == [("A", None), ("C", None)]
+    a = saved(path)["A"]
+    assert a["status"] == "failed" and a["error"] == "test красный на базе до шага" and a["run_id"] is None
+    assert saved(path)["B"]["status"] == "skipped" and saved(path)["C"]["status"] == "ok"
+    assert report["failed"] == 1
+
+
+def test_base_check_gets_the_branch_of_the_step_it_builds_on(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+    fake = Fake()
+    seen = []
+    fake.extra_hooks["base_check"] = lambda s, base, r: seen.append((s.id, base, r))
+
+    go(path, fake)
+
+    assert seen == [("A", None, repo), ("B", "local-ai/A", repo)]
+
+
+def test_base_check_crash_fails_only_that_step(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B")])
+    fake = Fake()
+
+    def boom(s, base, r):
+        if s.id == "A":
+            raise DelegateError("git worktree: нет места")
+
+    fake.extra_hooks["base_check"] = boom
+
+    go(path, fake)
+
+    assert saved(path)["A"]["status"] == "failed" and "нет места" in saved(path)["A"]["error"]
+    assert saved(path)["B"]["status"] == "ok"
