@@ -65,6 +65,25 @@ def rev_parse(cwd: Path, rev: str = "HEAD") -> str:
     return git(cwd, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").strip()
 
 
+def show_file(cwd: Path, rev: str, rel: str) -> bytes | None:
+    """Contents of the regular file `rel` in commit `rev`; None if `rev` has no such path or it is not a blob."""
+    if rev.startswith("-") or rel.startswith("-"):
+        raise DelegateError(f"git show {rev}:{rel}: rev и rel не могут начинаться с '-'")
+    ref = f"{rev}:{rel}"
+    code = _exit_code(cwd, "cat-file", "-e", ref)
+    if code not in (0, 128):
+        raise DelegateError(f"git cat-file {ref}: код {code}")
+    if code != 0:
+        return None
+    if git(cwd, "cat-file", "-t", ref).strip() != "blob":
+        return None  # каталог (tree) и другие объекты — не файл
+    done = _run(cwd, ("show", "--quiet", ref), True)
+    if done.returncode != 0:
+        stderr = done.stderr.decode("utf-8", errors="replace").strip()
+        raise DelegateError(f"git show {ref}: {stderr or f'код {done.returncode}'}")
+    return done.stdout
+
+
 def current_branch(cwd: Path) -> str | None:
     done = _run(cwd, ("symbolic-ref", "--quiet", "--short", "HEAD"), True)
     if done.returncode != 0:
