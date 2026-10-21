@@ -1,6 +1,7 @@
 """flutter_sdk in isolation: a fake Flutter SDK in a temp dir (real cp, no real Flutter).
 No test drives the real run_tests: a nested sandbox does not start inside the node's sandbox;
 the main checks the whole chain with a real Flutter at acceptance."""
+import json
 import os
 import shutil
 import stat
@@ -201,3 +202,106 @@ def test_run_tests_env_merges_flutter_path_and_reported_errors(tmp_path, monkeyp
 
     assert (broken.passed, broken.error) == (None, "клон Flutter SDK не удался: boom")
     assert len(calls) == 1
+
+
+def _slang_setup(tmp_path: Path, monkeypatch, has_slang: bool = True):
+    """The fake SDK with a dart that prints one line per argument, a worktree with a mobile project,
+    and the main tree's package_config (with or without a slang package). Returns (wt, slang.dart or None)."""
+    root = _with_sdk(tmp_path, monkeypatch)
+    dart = root / "bin" / "dart"  # before flutter_env: the clone is taken from this file
+    dart.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    dart.chmod(0o755)
+    wt = _wt_with_project(tmp_path, "mobile")
+    repo = tmp_path / "repo"
+    if has_slang:  # a space in the pub cache path exercises the wrapper's quoting
+        slang_root = tmp_path / "pub cache" / "slang-4.18.0"
+        (slang_root / "bin").mkdir(parents=True)
+        (slang_root / "bin" / "slang.dart").write_text("// fake slang\n")
+        package = {"name": "slang", "rootUri": slang_root.as_uri(), "packageUri": "lib/"}
+    else:
+        package = {"name": "other", "rootUri": (tmp_path / "pub" / "other-1.0.0").as_uri(), "packageUri": "lib/"}
+    (repo / "mobile" / ".dart_tool").mkdir(parents=True)
+    (repo / "mobile" / ".dart_tool" / "package_config.json").write_text(json.dumps({"packages": [package]}))
+    return wt, (slang_root / "bin" / "slang.dart" if has_slang else None)
+
+
+def test_dart_run_slang_runs_the_script_directly_with_the_projects_package_config(tmp_path, monkeypatch):
+    """`dart run slang --watch` goes around pub: a direct run of bin/slang.dart with the
+    project's package_config (relative to the cwd = project root), arguments passed through."""
+    wt, slang = _slang_setup(tmp_path, monkeypatch)
+    tmp = tmp_path / "tmp"
+    env = flutter_sdk.flutter_env(tmp_path / "repo", wt, tmp, os.environ["PATH"])
+
+    assert env["PATH"].startswith(str(tmp / "flutter-bin"))
+    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "slang", "--watch", "a b"],
+                         cwd=wt / "mobile", capture_output=True, text=True)
+
+    assert out.returncode == 0
+    # one line per argument: the spaced slang path and the spaced "a b" argument each stay one line
+    assert out.stdout.splitlines() == ["--packages=.dart_tool/package_config.json", str(slang), "--watch", "a b"]
+
+
+def test_dart_run_slang_colon_slang_is_intercepted_too(tmp_path, monkeypatch):
+    wt, slang = _slang_setup(tmp_path, monkeypatch)
+    tmp = tmp_path / "tmp"
+    flutter_sdk.flutter_env(tmp_path / "repo", wt, tmp, os.environ["PATH"])
+    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "slang:slang"],
+                         cwd=wt / "mobile", capture_output=True, text=True)
+
+    assert out.returncode == 0
+    assert out.stdout.splitlines() == ["--packages=.dart_tool/package_config.json", str(slang)]
+
+
+def test_other_dart_commands_pass_through(tmp_path, monkeypatch):
+    """Only `run slang[:slang]` is intercepted; any other dart call goes through pub as before."""
+    wt, _ = _slang_setup(tmp_path, monkeypatch)
+    tmp = tmp_path / "tmp"
+    flutter_sdk.flutter_env(tmp_path / "repo", wt, tmp, os.environ["PATH"])
+    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "build_runner", "build"],
+                         cwd=wt / "mobile", capture_output=True, text=True)
+
+    assert out.returncode == 0
+    assert out.stdout.split() == ["run", "build_runner", "build"]
+
+
+def test_no_slang_in_package_config_leaves_dart_run_slang_to_pub(tmp_path, monkeypatch):
+    """No slang in any project's package_config — no interception, the wrapper is as it was."""
+    wt, slang = _slang_setup(tmp_path, monkeypatch, has_slang=False)
+    tmp = tmp_path / "tmp"
+    flutter_sdk.flutter_env(tmp_path / "repo", wt, tmp, os.environ["PATH"])
+    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "slang"],
+                         cwd=wt / "mobile", capture_output=True, text=True)
+
+    assert slang is None
+    assert out.returncode == 0
+    assert out.stdout.split() == ["run", "slang"]
+
+
+def test_slang_script_reads_a_relative_root_uri_and_skips_broken_configs(tmp_path):
+    """_slang_script directly: a broken config is skipped, a relative rootUri is resolved from
+    that file's .dart_tool dir, and the first project with a real bin/slang.dart wins."""
+    repo = tmp_path / "repo"
+    (repo / "a" / ".dart_tool").mkdir(parents=True)
+    (repo / "a" / ".dart_tool" / "package_config.json").write_text("{ not json")
+    (repo / "b" / ".dart_tool").mkdir(parents=True)
+    (repo / "b" / ".dart_tool" / "package_config.json").write_text(json.dumps(
+        {"packages": [{"name": "slang", "rootUri": "../../pkgs/slang", "packageUri": "lib/"}]}))
+    script = repo / "pkgs" / "slang" / "bin" / "slang.dart"
+    script.parent.mkdir(parents=True)
+    script.write_text("// fake slang\n")
+
+    assert flutter_sdk._slang_script(repo, ["a", "b"]) == script.resolve()
+
+
+@pytest.mark.parametrize("config_text", [
+    "[]",
+    '{"packages": [1]}',
+    '{"packages": [{"name": "slang", "rootUri": 42}]}',
+], ids=["top_level_list", "package_not_an_object", "root_uri_not_a_string"])
+def test_slang_script_treats_valid_json_of_the_wrong_shape_as_no_slang(tmp_path, config_text):
+    """Valid JSON of an unexpected shape is a project without slang, not an exception out of flutter_env."""
+    repo = tmp_path / "repo"
+    (repo / "app" / ".dart_tool").mkdir(parents=True)
+    (repo / "app" / ".dart_tool" / "package_config.json").write_text(config_text)
+
+    assert flutter_sdk._slang_script(repo, ["app"]) is None
