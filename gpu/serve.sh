@@ -18,8 +18,11 @@ KEY_FILE="${KEY_FILE:-$HOME/.config/local-ai/api_key}"
 ALIAS="${GPU_MODEL:-qwen3.8-27b}" # = GPU_MODEL в cluster.env на рабочем месте
 PORT="${PORT:-8080}"
 QUANT="${QUANT:-q4_k_s}"
-CTX="${CTX:-65536}" # делится между слотами; delegate нужно >= ~65K на слот
+# Делится между слотами; delegate нужно >= ~65K на слот. Замер 21 окт при соседях 4.8 ГБ (генерация, первый
+# запрос): 1×64k и 1×80k — 52 ток/с; 1×96k — 34, 1×128k — 17, 2×128k и 2×96k общим пулом — 16–26 (--fit снимает слои на CPU).
+CTX="${CTX:-81920}"
 SLOTS="${SLOTS:-1}"
+KVU="${KVU:-0}" # 1 — общий KV-пул: каждый слот берёт до CTX, пока сумма слотов в него влезает
 KV_TYPE="${KV_TYPE:-q8_0}"
 REASONING="${REASONING:-medium}"
 THINK_BUDGET="${THINK_BUDGET:-2048}" # потолок рассуждений на ход агента (см. mac/node.sh); -1 — без ограничения
@@ -67,6 +70,10 @@ if [ "${#spec_types[@]}" -gt 0 ]; then
   args+=(--spec-type "$(IFS=,; echo "${spec_types[*]}")")
 fi
 
-echo "local-ai: Qwen3.8-27B $QUANT на $HOST:$PORT как $ALIAS, ctx $CTX × $SLOTS слот(а), MTP=$MTP"
+if [ "$KVU" = "1" ]; then
+  args+=(--kv-unified)
+fi
+
+echo "local-ai: Qwen3.8-27B $QUANT на $HOST:$PORT как $ALIAS, ctx $CTX × $SLOTS слот(а), KVU=$KVU, MTP=$MTP"
 scrub_env
 exec "$LLAMA_SERVER" "${args[@]}"
