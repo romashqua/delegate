@@ -16,6 +16,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import DelegateError
+from .flutter_sdk import flutter_env
 from .paths import worktrees_dir
 from .procs import allowlisted_env, run_process, write_private
 from .sandbox_policy import readable_paths, secret_paths, tool_env
@@ -130,8 +132,13 @@ def run_tests(cmd: str, box: SandboxSpec, timeout_s: float, log_path: Path) -> T
         return TestOutcome(None, None, "", "нет песочницы для тестов: установи srt (npm i -g @anthropic-ai/sandbox-runtime)")
     box.tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
     real = SandboxSpec(_real(box.wt), _real(box.git_dir), _real(box.tmp), _real(box.repo), box.deny_ports)
+    try:  # the Flutter SDK clone and wrappers run here, outside the sandbox
+        extra = {"TMPDIR": str(real.tmp), **tool_env(real.tmp)}
+        extra.update(flutter_env(real.repo, real.wt, real.tmp, os.environ.get("PATH", "")))
+    except DelegateError as exc:
+        return TestOutcome(None, None, "", str(exc))
     argv = (_srt_argv if kind == "srt" else _seatbelt_argv)(cmd, real, log_path.parent)
-    env = allowlisted_env(os.environ, {"TMPDIR": str(real.tmp), **tool_env(real.tmp)})
+    env = allowlisted_env(os.environ, extra)
     result = run_process(argv, cwd=real.wt, env=env, timeout_s=timeout_s, log_path=log_path)
     tail = result.tail(TAIL_LINES) or f"[код {result.exit_code}, вывода нет]"
     return TestOutcome(result.exit_code == 0, result.exit_code, tail, None)
