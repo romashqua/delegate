@@ -77,7 +77,11 @@ def show_file(cwd: Path, rev: str, rel: str) -> bytes | None:
         return None
     if git(cwd, "cat-file", "-t", ref).strip() != "blob":
         return None  # каталог (tree) и другие объекты — не файл
-    return git_bytes(cwd, "show", "--quiet", ref)
+    done = _run(cwd, ("show", "--quiet", ref), True)
+    if done.returncode != 0:
+        stderr = done.stderr.decode("utf-8", errors="replace").strip()
+        raise DelegateError(f"git show {ref}: {stderr or f'код {done.returncode}'}")
+    return done.stdout
 
 
 def current_branch(cwd: Path) -> str | None:
