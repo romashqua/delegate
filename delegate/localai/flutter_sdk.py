@@ -6,11 +6,15 @@ sandbox. So the SDK is cloned into the run's TMP (one clonefile copy, dies with 
 and flutter/dart are wrapped: HOME and PUB_CACHE are overridden only for those two commands
 (a HOME override for the whole command would break Go's GOPATH). pub get is not run: the
 step's commands go with --no-pub and the dependencies come from the main tree's
-.dart_tool/package_config.json (absolute paths, valid as is).
+.dart_tool/package_config.json (absolute paths, valid as is). `dart run slang` goes around
+pub altogether — a direct run of bin/slang.dart with --packages from the main tree, because
+the SDK clone makes pub's resolution "stale" and pub would go to the network.
 """
 from __future__ import annotations
 
+import json
 import os
+import urllib.parse
 import shlex
 import shutil
 import subprocess
@@ -59,19 +63,56 @@ def _copy_sdk(root: Path, tmp: Path) -> Path:
     return sdk
 
 
-def _write_wrappers(sdk: Path, tmp: Path, pub_cache: Path) -> Path:
-    """flutter/dart wrappers that give the SDK a HOME and a pub cache inside the run's TMP."""
+def _slang_script(repo: Path, dirs: list[str]) -> Path | None:
+    """bin/slang.dart of the slang package from the first project's package_config (the main tree),
+    or None if no project has it: `dart run slang` then just goes through pub as before.
+
+    Broken JSON or a missing slang package is normal, never an exception outward.
+    """
+    for d in dirs:
+        config = repo / d / ".dart_tool" / "package_config.json"
+        try:
+            data = json.loads(config.read_text())
+            pkg = next(p for p in data.get("packages", []) if p.get("name") == "slang")
+            uri = pkg["rootUri"]
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            continue
+        try:
+            if uri.startswith("file://"):
+                root = Path(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+            else:  # relative rootUri: relative to this file's .dart_tool dir
+                root = (config.parent / uri).resolve()
+        except (ValueError, TypeError):
+            continue
+        script = root / "bin" / "slang.dart"
+        if script.is_file():
+            return script
+    return None
+
+
+def _write_wrappers(sdk: Path, tmp: Path, pub_cache: Path, slang: Path | None = None) -> Path:
+    """flutter/dart wrappers that give the SDK a HOME and a pub cache inside the run's TMP.
+
+    With slang, the dart wrapper also runs `dart run slang[:slang]` directly against the
+    project's package_config (pub would go to the network for a cloned SDK)."""
     bin_dir = tmp / BIN_DIR
     bin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     home = tmp / "flutter-home"
+    env_prefix = (
+        f"HOME={shlex.quote(str(home))} PUB_CACHE={shlex.quote(str(pub_cache))} "
+        f"FLUTTER_SUPPRESS_ANALYTICS=true GIT_CONFIG_NOSYSTEM=1 "
+    )
     for name in WRAPPER_NAMES:
-        script = (
-            "#!/bin/sh\n"
-            f"mkdir -p {shlex.quote(str(home))}\n"
-            f"HOME={shlex.quote(str(home))} PUB_CACHE={shlex.quote(str(pub_cache))} "
-            f"FLUTTER_SUPPRESS_ANALYTICS=true GIT_CONFIG_NOSYSTEM=1 "
-            f"exec {shlex.quote(str(sdk / 'bin' / name))} \"$@\"\n"
-        )
+        script = f"#!/bin/sh\nmkdir -p {shlex.quote(str(home))}\n"
+        if name == "dart" and slang is not None:
+            script += (
+                "if [ \"$1\" = run ] && { [ \"$2\" = slang ] || [ \"$2\" = slang:slang ]; }; then\n"
+                "  shift 2\n"
+                f"  {env_prefix}exec {shlex.quote(str(sdk / 'bin' / 'dart'))} "
+                f"--packages=.dart_tool/package_config.json {shlex.quote(str(slang))} \"$@\"\n"
+                "fi\n"
+            )
+        script += f"{env_prefix}exec {shlex.quote(str(sdk / 'bin' / name))} \"$@\"\n"
         path = bin_dir / name
         path.write_text(script)
         path.chmod(0o755)
@@ -100,6 +141,7 @@ def flutter_env(repo: Path, wt: Path, tmp: Path, path_env: str) -> dict[str, str
         return {}
     sdk = _copy_sdk(root, tmp)
     pub_cache = Path(os.environ["PUB_CACHE"]) if os.environ.get("PUB_CACHE") else Path.home() / ".pub-cache"
-    _write_wrappers(sdk, tmp, pub_cache)
+    slang = _slang_script(repo, dirs)
+    _write_wrappers(sdk, tmp, pub_cache, slang)
     _copy_package_configs(repo, wt, dirs)
     return {"PATH": f"{tmp}/{BIN_DIR}{os.pathsep}{path_env}"}
