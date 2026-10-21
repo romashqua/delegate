@@ -19,12 +19,14 @@ SECRET_PATHS = (
     ".pypirc", ".pgpass", ".my.cnf", ".vault-token", ".terraformrc", ".terraform.d", ".gradle/gradle.properties",
     ".m2/settings.xml", ".cargo/credentials", ".cargo/credentials.toml", ".zsh_history", ".bash_history",
     ".python_history", ".claude.json", ".claude", "Library/Keychains", "Library/Cookies",
+    ".pub-cache/credentials.json",
 )
 TOOLCHAIN_READ = (
     ".pyenv", ".local/bin", ".local/lib", ".local/share/uv", ".cache/uv", ".cargo/bin", ".cargo/registry",
     ".cargo/git", ".rustup", ".nvm", ".volta", ".bun", ".deno", "go", ".sdkman", ".asdf", ".local/share/mise",
     ".rbenv", ".nodenv", ".jenv", "miniconda3", "miniforge3", "anaconda3", ".conda", ".local/share/virtualenvs",
     ".npm", ".local/share/pnpm", "Library/pnpm", ".m2/repository", ".gradle/caches", ".gradle/wrapper",
+    ".pub-cache",
 )
 REPO_DEPENDENCY_DIRS = (".venv", "node_modules")  # e.g. `<repo>/.venv/bin/python -m pytest`
 DASHBOARD_PORT = 8765
@@ -70,4 +72,5 @@ def tool_env(tmp: Path) -> dict[str, str]:
         "UV_PROJECT_ENVIRONMENT": str(tmp / "venv"), "MYPY_CACHE_DIR": str(cache / "mypy"),
         "RUFF_CACHE_DIR": str(cache / "ruff"), "npm_config_cache": str(cache / "npm"),
         "GOCACHE": str(cache / "go-build"), "CARGO_TARGET_DIR": str(tmp / "cargo-target"),
+        "GOLANGCI_LINT_CACHE": str(cache / "golangci-lint"),
     }
