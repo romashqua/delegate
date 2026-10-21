@@ -85,14 +85,22 @@ def _run_step(cfg: ClusterConfig, cwd: Path, args: argparse.Namespace) -> dict:
     """One `delegate run`: shared by cmd_run and the steps of `delegate batch` (cwd = the step's repository)."""
     repo = gitops.repo_root(cwd)
     spec = _read_text(args.spec, "--spec")
-    scope = build_scope(repo, cwd, args.scope, args.read, gitops.repo_artifacts(repo))
+    base = _base(repo, args.base)
+    scope = build_scope(repo, cwd, args.scope, args.read, gitops.repo_artifacts(repo), base=base)
     check_files(repo, scope.read, "--read")
     check_files(repo, scope.entries, "--scope")
+    # check_files skips what is missing in the main tree; a base-only file the worker will read must be checked too.
+    if base is not None:
+        for rel in scope.read:
+            if not (repo / rel).is_file():
+                data = gitops.show_file(repo, base, rel)
+                if data is not None:
+                    check_text(data.decode("utf-8", errors="replace"), f"--read {rel}")
     request = RunRequest(
         str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
         args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
     )
-    return build_report(start_run(cfg, request, scope, dict(os.environ), base=_base(repo, args.base)))
+    return build_report(start_run(cfg, request, scope, dict(os.environ), base=base))
 
 
 def cmd_run(args: argparse.Namespace) -> Result:

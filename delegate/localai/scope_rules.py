@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .errors import DelegateError
+from . import gitops
 
 MAX_ENTRIES = 100
 UNSAFE_CHARS = frozenset('*?[]{}()\\"\'`$!;|&<>')
@@ -98,14 +99,19 @@ def _normalize(repo: Path, cwd: Path, raw: str, flag: str) -> tuple[str, Path]:
     return (f"{rel}/" if is_dir else rel), candidate
 
 
-def _normalize_read(repo: Path, cwd: Path, raw: str) -> str:
+def _normalize_read(repo: Path, cwd: Path, raw: str, base: str | None = None) -> str:
     rel, candidate = _normalize(repo, cwd, raw, "--read")
     if os.path.islink(candidate):
         raise DelegateError(f"--read {raw}: симлинк не допускается, укажи сам файл")
     if rel.endswith("/"):
         raise DelegateError(f"--read {raw}: это каталог, нужен файл")
     if not (repo / rel).is_file():
-        raise DelegateError(f"--read {raw}: нет файла в репозитории")
+        # С base worktree берёт версию файла из ветки base (keep_existing), поэтому файл там годится.
+        if base is not None and gitops.show_file(repo, base, rel) is not None:
+            return rel
+        if base is None:
+            raise DelegateError(f"--read {raw}: нет файла в репозитории")
+        raise DelegateError(f"--read {raw}: нет файла ни в репозитории, ни в {base}")
     return rel
 
 
@@ -120,14 +126,14 @@ def validate_artifacts(names: Iterable[str]) -> tuple[str, ...]:
 
 
 def build_scope(repo: Path, cwd: Path, scope_raw: Iterable[str], read_raw: Iterable[str],
-                artifacts: Iterable[str] = ()) -> Scope:
+                artifacts: Iterable[str] = (), base: str | None = None) -> Scope:
     scope_list, read_list = list(scope_raw), list(read_raw)
     if not scope_list:
         raise DelegateError("--scope: нужен хотя бы один файл или каталог")
     if len(scope_list) > MAX_ENTRIES or len(read_list) > MAX_ENTRIES:
         raise DelegateError(f"--scope и --read: не больше {MAX_ENTRIES} путей")
     entries = tuple(dict.fromkeys(_normalize(repo, cwd, raw, "--scope")[0] for raw in scope_list))
-    read = tuple(dict.fromkeys(_normalize_read(repo, cwd, raw) for raw in read_list))
+    read = tuple(dict.fromkeys(_normalize_read(repo, cwd, raw, base) for raw in read_list))
     scope = Scope(entries, read, validate_artifacts(artifacts))
     both = [path for path in read if scope.covers(path)]
     if both:
