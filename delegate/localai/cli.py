@@ -13,15 +13,15 @@ import sys
 import threading
 import traceback
 
-from . import commands, procs, webui
+from . import batch, commands, procs, webui
 from .budget import DEFAULT_BUDGET
 from .config import DEFAULT_ENV_FILE
 from .errors import DelegateError, Interrupted
 from .paths import state_root
 from .procs import append_private
 
-WORKERS = ("auto", "gpu", "mac", "lenovo", "nvidia")
-KEEP_AWAKE = frozenset({"run", "answer", "auto", "resume", "autopilot"})
+WORKERS = batch.WORKERS
+KEEP_AWAKE = frozenset({"run", "answer", "auto", "resume", "autopilot", "batch"})
 CAFFEINATE = "/usr/bin/caffeinate"
 DEFAULT_TIMEOUT_S = 3600  # a local model can think 10-20 min before its first edit
 EXIT_INTERRUPTED = 130
@@ -106,6 +106,10 @@ def _add_others(sub: argparse._SubParsersAction) -> None:
     rm = queue.add_parser("rm", help="снять цель из очереди")
     rm.add_argument("goal_id")
     rm.set_defaults(handler=commands.cmd_queue_rm)
+    queue_run = sub.add_parser("batch", help="очередь шагов из JSON-файла: узел проходит их по одному, как run, без Claude")
+    queue_run.add_argument("queue", help="файл очереди; рядом пишутся <имя>.state.json и <имя>.log, повторный запуск "
+                                         "пропускает готовые шаги")
+    queue_run.set_defaults(handler=commands.cmd_batch)
     pilot = sub.add_parser("autopilot", help="выполнять цели из очереди без человека")
     pilot.add_argument("--once", action="store_true", help="разобрать очередь и выйти")
     pilot.set_defaults(handler=commands.cmd_autopilot)

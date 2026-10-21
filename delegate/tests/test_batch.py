@@ -1,0 +1,274 @@
+import fcntl
+import json
+from itertools import count
+
+import pytest
+
+from localai import cli
+from localai.batch import Hooks, load_queue, run_batch
+from localai.errors import DelegateError, Interrupted
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "repo"
+    (path / "specs").mkdir(parents=True)
+    return path
+
+
+def step(sid, base=None, **extra):
+    return {"id": sid, "spec": f"specs/{sid}.md", "scope": [f"{sid}.go"], "test": "go test ./...", "base": base, **extra}
+
+
+def write_queue(tmp_path, repo, steps, defaults=None):
+    path = tmp_path / "queue.json"
+    path.write_text(json.dumps({"repo": str(repo), "defaults": defaults or {}, "steps": steps}), encoding="utf-8")
+    return path
+
+
+class Fake:
+    """Replaces the real `run` path: records (id, base) and answers with a canned report."""
+
+    def __init__(self, outcomes=None):
+        self.outcomes = dict(outcomes or {})
+        self.calls, self.sent, self.seen = [], [], []
+        self.ticks = count(1000.0, 5.0)
+
+    def hooks(self, queue_file):
+        state = queue_file.with_name("queue.state.json")
+
+        def run_step(step_, base, repo_):
+            self.calls.append((step_.id, base))
+            self.seen.append((step_, json.loads(state.read_text())))  # state is on disk before the step starts
+            outcome = self.outcomes.get(step_.id, "ok")
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return {"status": outcome, "run_id": f"run-{step_.id}", "branch": f"local-ai/{step_.id}"}
+
+        return Hooks(run_step=run_step, notify=lambda title, body, env: self.sent.append((title, body)),
+                     clock=lambda: next(self.ticks))
+
+
+def go(queue_file, fake, **kwargs):
+    return run_batch(queue_file, fake.hooks(queue_file), {}, default_repo=lambda: kwargs.get("repo"))
+
+
+def saved(queue_file):
+    return {s["id"]: s for s in json.loads(queue_file.with_name("queue.state.json").read_text())["steps"]}
+
+
+def test_load_applies_defaults_and_step_overrides(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", size="big", fix_rounds=0)],
+                       defaults={"size": "small", "worker": "gpu", "fix_rounds": 2, "timeout": 100})
+
+    queue = load_queue(path, lambda: repo)
+
+    a, b = queue.steps
+    assert (a.size, a.worker, a.fix_rounds, a.timeout) == ("small", "gpu", 2, 100)
+    assert (b.size, b.fix_rounds) == ("big", 0)
+    assert a.spec == str(repo / "specs/A.md") and queue.repo == repo
+
+
+def test_load_uses_default_repo_when_file_has_none(tmp_path, repo):
+    path = tmp_path / "queue.json"
+    path.write_text(json.dumps({"steps": [step("A")]}), encoding="utf-8")
+
+    assert load_queue(path, lambda: repo).repo == repo
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda s: s.append(step("A")), "повтор"),
+    (lambda s: s.insert(0, step("B", base="A")), "выше"),
+    (lambda s: s.__setitem__(0, step("A", base="A")), "выше"),
+    (lambda s: s.__setitem__(0, step("a/b")), "id"),
+    (lambda s: s.__setitem__(0, step("A", size="huge")), "size"),
+    (lambda s: s.__setitem__(0, step("A", worker="fireworks")), "worker"),
+    (lambda s: s.__setitem__(0, step("A", fix_rounds=9)), "fix_rounds"),
+    (lambda s: s.__setitem__(0, step("A", fix_rounds=True)), "fix_rounds"),
+    (lambda s: s.__setitem__(0, step("A", scope=[])), "scope"),
+    (lambda s: s.__setitem__(0, {"id": "A", "scope": ["a.go"]}), "spec"),
+    (lambda s: s.__setitem__(0, step("A", colour="red")), "colour"),
+    (lambda s: s.clear(), "steps"),
+])
+def test_load_rejects_bad_queue_before_any_step(tmp_path, repo, mutate, message):
+    steps = [step("A")]
+    mutate(steps)
+    path = write_queue(tmp_path, repo, steps)
+
+    with pytest.raises(DelegateError, match=message):
+        load_queue(path, lambda: repo)
+
+
+def test_load_rejects_bad_defaults_and_broken_json(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")], defaults={"reviewer": "nobody"})
+    with pytest.raises(DelegateError, match="reviewer"):
+        load_queue(path, lambda: repo)
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(DelegateError, match="JSON"):
+        load_queue(path, lambda: repo)
+
+
+def test_runs_in_order_and_passes_previous_branch_as_base(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A"), step("C", base="main"), step("D", base="B")])
+    fake = Fake()
+
+    report = go(path, fake)
+
+    assert fake.calls == [("A", None), ("B", "local-ai/A"), ("C", "main"), ("D", "local-ai/B")]
+    assert (report["ok"], report["failed"], report["skipped"]) == (4, 0, 0)
+    assert report["steps"][1]["branch"] == "local-ai/B"
+
+
+def test_failure_skips_transitive_dependents_and_independent_step_runs(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A"), step("C", base="B"), step("D")])
+    fake = Fake({"A": "tests_failed"})
+
+    report = go(path, fake)
+
+    assert [c[0] for c in fake.calls] == ["A", "D"]
+    states = saved(path)
+    assert states["A"]["status"] == "failed" and states["A"]["report_status"] == "tests_failed"
+    assert states["B"]["status"] == "skipped" and "база A не готова" in states["B"]["error"]
+    assert states["C"]["status"] == "skipped" and "база B не готова" in states["C"]["error"]
+    assert states["D"]["status"] == "ok"
+    assert (report["ok"], report["failed"], report["skipped"]) == (1, 1, 2)
+
+
+@pytest.mark.parametrize("status", ["question", "needs_human", "error", "unreviewed", "no_changes"])
+def test_non_ok_report_status_is_failed(tmp_path, repo, status):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+    fake = Fake({"A": status})
+
+    go(path, fake)
+
+    assert saved(path)["A"]["status"] == "failed" and saved(path)["B"]["status"] == "skipped"
+
+
+def test_unverified_counts_as_ok(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+
+    report = go(path, Fake({"A": "unverified"}))
+
+    assert report["ok"] == 2
+
+
+def test_ok_without_branch_is_failed_not_a_silent_head_base(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+    fake = Fake()
+    hooks = fake.hooks(path)
+    quiet = Hooks(run_step=lambda s, b, r: {"status": "ok", "run_id": "r", "branch": None}, notify=hooks.notify,
+                  clock=hooks.clock)
+
+    run_batch(path, quiet, {}, default_repo=lambda: repo)
+
+    assert saved(path)["A"]["status"] == "failed" and saved(path)["B"]["status"] == "skipped"
+
+
+def test_exception_in_step_does_not_stop_the_queue(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B"), step("C")])
+    fake = Fake({"A": DelegateError("узел занят"), "B": RuntimeError("boom")})
+
+    report = go(path, fake)
+
+    states = saved(path)
+    assert states["A"]["error"] == "узел занят" and states["A"]["status"] == "failed"
+    assert states["B"]["error"] == "RuntimeError: boom"
+    assert states["C"]["status"] == "ok" and report["failed"] == 2
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), Interrupted("SIGTERM")])
+def test_interrupt_propagates_and_leaves_step_running(tmp_path, repo, exc):
+    path = write_queue(tmp_path, repo, [step("A"), step("B")])
+
+    with pytest.raises((KeyboardInterrupt, Interrupted)):
+        go(path, Fake({"A": exc}))
+
+    assert saved(path)["A"]["status"] == "running" and saved(path)["B"]["status"] == "pending"
+
+
+def test_state_is_written_before_and_after_each_step(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A")])
+    fake = Fake()
+
+    go(path, fake)
+
+    (_, before_a), (_, before_b) = fake.seen
+    assert before_a["steps"][0]["status"] == "running" and before_a["steps"][1]["status"] == "pending"
+    assert before_b["steps"][0]["status"] == "ok" and before_b["steps"][0]["run_id"] == "run-A"
+    final = saved(path)["B"]
+    assert final["status"] == "ok" and final["seconds"] > 0 and final["started_at"] and final["ended_at"]
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_rerun_skips_ok_steps_and_reuses_their_branch(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A"), step("C", base="B")])
+    go(path, Fake({"B": "question"}))
+    fake = Fake()
+
+    report = go(path, fake)
+
+    assert fake.calls == [("B", "local-ai/A"), ("C", "local-ai/B")]
+    assert report["ok"] == 3 and saved(path)["A"]["run_id"] == "run-A"
+
+
+def test_rerun_after_all_ok_runs_nothing(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")])
+    go(path, Fake())
+    fake = Fake()
+
+    report = go(path, fake)
+
+    assert fake.calls == [] and report["ok"] == 1
+
+
+def test_log_lines_and_notification_without_paths(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B")])
+    fake = Fake({"B": "needs_human"})
+
+    go(path, fake)
+
+    lines = path.with_name("queue.log").read_text().splitlines()
+    assert lines[0].startswith("== A start ") and len(lines[0].split()[-1]) == 8
+    assert lines[1].startswith("== A end ") and "status=ok" in lines[1] and "sec=5" in lines[1]
+    assert "branch=local-ai/A" in lines[1] and "status=failed" in lines[3]
+    (title, body), = fake.sent
+    assert "1/2" in title and "A: ok" in body and "B: failed" in body
+    assert str(repo) not in title + body and "needs_human" not in body
+
+
+def test_second_run_on_locked_queue_is_refused(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")])
+    fake = Fake()
+    with open(path, encoding="utf-8") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(DelegateError, match="уже"):
+            go(path, fake)
+
+    assert fake.calls == []
+    assert go(path, fake)["ok"] == 1  # lock released with the holder
+
+
+def test_corrupt_state_file_is_an_error_not_a_silent_restart(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")])
+    path.with_name("queue.state.json").write_text("{oops", encoding="utf-8")
+
+    with pytest.raises(DelegateError, match="state"):
+        go(path, Fake())
+
+
+def test_cli_batch_help_and_exit_codes(tmp_path, repo, capsys, monkeypatch):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.build_parser().parse_args(["batch", "--help"])
+    assert exit_info.value.code == 0
+    assert "очеред" in capsys.readouterr().out
+    assert cli.WORKERS == cli.batch.WORKERS
+
+
+def test_cli_batch_reports_bad_queue_with_input_exit(tmp_path, capsys):
+    bad = tmp_path / "q.json"
+    bad.write_text("[]", encoding="utf-8")
+
+    code = cli.main(["batch", str(bad)])
+
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2 and out["status"] == "error"

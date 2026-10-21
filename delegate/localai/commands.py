@@ -12,6 +12,7 @@ from . import gitops
 from .ask import run_ask
 from .auto import MAX_PARALLEL, resume_auto, run_auto
 from .autopilot import autopilot
+from .batch import Hooks as BatchHooks, Step, run_batch
 from .backends import probe_all
 from .bench import BENCH_TIMEOUT_S, bench_node, record_bench
 from .claude_cli import find_claude
@@ -80,8 +81,8 @@ def _exit_for(status: str) -> int:
     return EXIT_OK if status in OK_STATUSES else EXIT_ACT
 
 
-def cmd_run(args: argparse.Namespace) -> Result:
-    cfg, cwd = _config(args), Path.cwd()
+def _run_step(cfg: ClusterConfig, cwd: Path, args: argparse.Namespace) -> dict:
+    """One `delegate run`: shared by cmd_run and the steps of `delegate batch` (cwd = the step's repository)."""
     repo = gitops.repo_root(cwd)
     spec = _read_text(args.spec, "--spec")
     scope = build_scope(repo, cwd, args.scope, args.read, gitops.repo_artifacts(repo))
@@ -91,7 +92,11 @@ def cmd_run(args: argparse.Namespace) -> Result:
         str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
         args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
     )
-    report = build_report(start_run(cfg, request, scope, dict(os.environ), base=_base(repo, args.base)))
+    return build_report(start_run(cfg, request, scope, dict(os.environ), base=_base(repo, args.base)))
+
+
+def cmd_run(args: argparse.Namespace) -> Result:
+    report = _run_step(_config(args), Path.cwd(), args)
     return report, _exit_for(report["status"])
 
 
@@ -299,3 +304,27 @@ def cmd_queue_rm(args: argparse.Namespace) -> Result:
 def cmd_autopilot(args: argparse.Namespace) -> Result:
     goals = autopilot(_config(args), GoalStore(goals_dir()), dict(os.environ), once=args.once)
     return {"status": "ok", "goals": [asdict(goal) for goal in goals]}, EXIT_OK
+
+
+def _batch_step(cfg: ClusterConfig, step: Step, base: str | None, repo: Path) -> dict:
+    args = argparse.Namespace(**{**asdict(step), "scope": list(step.scope), "read": list(step.read), "base": base})
+    return _run_step(cfg, repo, args)
+
+
+def _preflight(steps: tuple[Step, ...]) -> None:
+    """What `run` would refuse anyway, found before the first step starts rather than hours into the queue."""
+    for step in steps:
+        try:
+            _read_text(step.spec, "spec")
+            _test_cmd(step.test)
+            _timeout(step.timeout)
+        except DelegateError as exc:
+            raise DelegateError(f"шаг {step.id}: {exc}") from exc
+
+
+def cmd_batch(args: argparse.Namespace) -> Result:
+    cfg, queue_file = _config(args), Path(args.queue)
+    hooks = BatchHooks(run_step=lambda step, base, repo: _batch_step(cfg, step, base, repo))
+    report = run_batch(queue_file, hooks, dict(os.environ), default_repo=lambda: gitops.repo_root(Path.cwd()),
+                       preflight=_preflight)
+    return report, EXIT_OK if report["status"] == "ok" else EXIT_ACT
