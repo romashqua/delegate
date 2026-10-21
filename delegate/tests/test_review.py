@@ -6,7 +6,7 @@ import pytest
 
 from localai.config import Backend
 from localai.jsonscan import json_objects
-from localai.review import cross_review, parse_verdict
+from localai.review import FORMAT_ISSUE, cross_review, parse_verdict
 
 
 def _backend(url):
@@ -123,3 +123,35 @@ def test_persistent_rate_limit_is_an_error(fake_backend, monkeypatch):
     server = fake_backend(429)
 
     assert cross_review(_backend(server.url), "k", "S", "D", "", timeout_s=5).verdict == "error"
+
+
+def test_malformed_verdict_is_asked_once_more(fake_backend):
+    server = fake_backend("looks fine to me")
+    server.replies = ["looks fine to me", '{"verdict": "fix", "issues": ["a.py: bug"]}']
+
+    review = cross_review(_backend(server.url), "k", "SPEC", "DIFF", "", timeout_s=5)
+
+    assert (review.verdict, review.issues) == ("fix", ("a.py: bug",))
+    first, second = server.posts()
+    assert len(first["body"]["messages"]) == 1
+    assert second["body"]["messages"][0] == first["body"]["messages"][0]
+    assert second["body"]["messages"][-1]["role"] == "user" and "JSON" in second["body"]["messages"][-1]["content"]
+
+
+def test_verdict_malformed_twice_is_a_format_error_after_exactly_two_requests(fake_backend):
+    server = fake_backend("no json here")
+
+    review = cross_review(_backend(server.url), "k", "S", "D", "", timeout_s=5)
+
+    assert review.verdict == "error" and review.issues == (FORMAT_ISSUE,)
+    assert len(server.posts()) == 2
+
+
+def test_valid_verdict_is_not_asked_twice_and_http_errors_are_not_format_errors(fake_backend):
+    good, failing = fake_backend('{"verdict": "ok", "issues": []}'), fake_backend(500)
+
+    ok = cross_review(_backend(good.url), "k", "S", "D", "", timeout_s=5)
+    broken = cross_review(_backend(failing.url), "k", "S", "D", "", timeout_s=5)
+
+    assert ok.verdict == "ok" and len(good.posts()) == 1
+    assert broken.verdict == "error" and FORMAT_ISSUE not in broken.issues and len(failing.posts()) == 1

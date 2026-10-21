@@ -2,11 +2,20 @@
 `delegate run`, with no Claude calls. A step may start from the branch an earlier step of the same queue made
 (`base` = that step's id). A failed step skips everything that builds on it; independent steps go on. Progress
 lives in `<name>.state.json` next to the queue file, so a rerun skips the finished steps and redoes the rest.
-Nothing is merged into the user's branch here — that stays `delegate merge`."""
+Nothing is merged into the user's branch here — that stays `delegate merge`.
+
+Queue file: {"repo": path|null, "defaults": {...}, "steps": [step, ...]}. A step: id, spec, scope, and optionally
+read, test, base, size, worker, reviewer, fix_rounds, questions, arbiter, scout, timeout (all but id, spec, scope,
+read, test, base may sit in "defaults") and `base_red_ok`. Before a step with `test` starts, its `test` runs on the
+base (HEAD, the `base` branch or the branch of an earlier step) in a throwaway worktree, within the step's
+`timeout`: a red base fails the step without an executor. `"base_red_ok": true` turns that off, for a step whose
+base is red by design (an earlier step wrote the acceptance tests). A scope path inside a git submodule is
+refused when the queue is loaded: put the submodule's path into `repo`."""
 from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import time
 from contextlib import contextmanager
@@ -14,11 +23,13 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
+from . import gitops
 from . import notify as notify_mod
 from .batch_state import StepState, load_done, save_state, stamp
 from .errors import DelegateError, Interrupted
 from .outcome import OK_STATUSES
 from .procs import append_private
+from .review import FORMAT_ISSUE
 
 WORKERS = ("auto", "gpu", "mac", "lenovo", "nvidia")
 CHOICES = {"size": ("big", "small"), "worker": WORKERS, "reviewer": (*WORKERS, "none"),
@@ -27,10 +38,11 @@ FIX_ROUNDS = range(4)
 # the defaults of `delegate run`, except questions/arbiter: a queue runs unattended, so Claude answers (s252)
 BUILTIN = {"size": "small", "worker": "auto", "reviewer": "auto", "fix_rounds": 1, "questions": "claude",
            "arbiter": "claude", "scout": "auto", "timeout": 3600}
-STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", *BUILTIN})
+STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", "base_red_ok", *BUILTIN})
 STEP_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MAX_QUEUE_BYTES = 1_000_000
 MAX_ERROR_CHARS = 300
+FORMAT_NOTE = "вердикт не по формату, test зелёный"  # a step that passed without a usable review
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,7 @@ class Step:
     scout: str
     timeout: int
     base: str | None  # id of an earlier step, or a branch/commit as in `run --base`; None = HEAD
+    base_red_ok: bool = False  # the base is red by design: skip the test-on-base check
 
 
 @dataclass(frozen=True)
@@ -61,6 +74,8 @@ class Queue:
 class Hooks:
     """The outside world, replaceable in tests. run_step(step, base_ref, repo) returns a `delegate run` report."""
     run_step: Callable[[Step, str | None, Path], dict]
+    # base_check(step, base_ref, repo) -> None, or why the step must not start (its test is red on the base)
+    base_check: Callable[[Step, str | None, Path], str | None] = lambda step, base, repo: None
     notify: Callable[[str, str, Mapping[str, str]], Any] = notify_mod.notify
     clock: Callable[[], float] = time.time
 
@@ -99,6 +114,9 @@ def _build_step(raw: Any, defaults: dict, repo: Path, position: int) -> Step:
     for key in ("test", "base"):
         if merged.get(key) is not None and (not isinstance(merged[key], str) or not merged[key].strip()):
             raise DelegateError(f"{label} {key}: строка или null")
+    red_ok = merged.get("base_red_ok", False)
+    if not isinstance(red_ok, bool):
+        raise DelegateError(f"{label} base_red_ok: true или false")
     try:
         choices = {name: _choice(name, merged[name]) for name in CHOICES}
         scope = _str_list("scope", merged.get("scope"), required=True)
@@ -106,7 +124,7 @@ def _build_step(raw: Any, defaults: dict, repo: Path, position: int) -> Step:
     except DelegateError as exc:
         raise DelegateError(f"{label} {exc}") from exc
     return Step(sid, str(repo / spec), scope, read, merged.get("test"), fix_rounds=rounds, timeout=timeout,
-                base=merged.get("base"), **choices)
+                base=merged.get("base"), base_red_ok=red_ok, **choices)
 
 
 def _check_bases(steps: tuple[Step, ...]) -> None:
@@ -118,6 +136,20 @@ def _check_bases(steps: tuple[Step, ...]) -> None:
         if step.base in ids and step.base not in seen:
             raise DelegateError(f"шаг {step.id} base: {step.base} должен стоять в очереди выше")
         seen.add(step.id)
+
+
+def _check_submodules(repo: Path, steps: tuple[Step, ...]) -> None:
+    """scope.py refuses a change inside a submodule only after the worker has run; say so before the queue starts."""
+    modules = gitops.submodule_paths(repo)
+    for step in steps:
+        for raw in step.scope:
+            real = Path(os.path.realpath(repo / raw))  # as scope_rules does: symlinks and `..` resolved, absolute kept
+            if not real.is_relative_to(repo):
+                continue
+            rel = real.relative_to(repo).as_posix()
+            module = next((m for m in modules if rel == m or rel.startswith(f"{m}/")), None)
+            if module:
+                raise DelegateError(f"шаг {step.id}: scope {raw} в подмодуле {module}: укажи repo={repo / module}")
 
 
 def _repo_of(data: dict, default_repo: Callable[[], Path]) -> Path:
@@ -149,6 +181,7 @@ def load_queue(path: Path, default_repo: Callable[[], Path]) -> Queue:
     repo = _repo_of(data, default_repo)
     steps = tuple(_build_step(raw, defaults, repo, n) for n, raw in enumerate(data["steps"]))
     _check_bases(steps)
+    _check_submodules(repo, steps)
     return Queue(repo, steps)
 
 
@@ -173,10 +206,24 @@ def _sibling(queue_file: Path, suffix: str) -> Path:
     return queue_file.with_name(queue_file.stem + suffix)
 
 
-def _from_report(current: StepState, report: dict) -> StepState:
+def _tests_green(report: dict) -> bool:
+    """The last round that committed (or rechecked) the branch tip ran the step's test and it passed."""
+    tested = next((r for r in reversed(report.get("rounds") or []) if r.get("commit") or r.get("rechecked")), None)
+    return tested is not None and tested.get("tests_passed") is True
+
+
+def _only_verdict_format_failed(step: Step, report: dict) -> bool:
+    """The reviewer answered twice, not as a JSON verdict, and the step's test is green: the work is usable.
+    A reviewer that did not answer at all (network, slot timeout) is still `failed`."""
+    review = report.get("review") or {}
+    return (report.get("status") == "unreviewed" and review.get("issues") == [FORMAT_ISSUE]
+            and step.test is not None and _tests_green(report))
+
+
+def _from_report(step: Step, current: StepState, report: dict) -> StepState:
     status, branch = report.get("status"), report.get("branch")
-    ok = status in OK_STATUSES
-    error = report.get("error")
+    ok = status in OK_STATUSES or _only_verdict_format_failed(step, report)
+    error = FORMAT_NOTE if ok and status not in OK_STATUSES else report.get("error")
     if ok and not branch:
         ok, error = False, "в отчёте нет ветки: зависимым шагам не от чего стартовать"
     return replace(current, status="ok" if ok else "failed", run_id=report.get("run_id"), branch=branch,
@@ -186,7 +233,10 @@ def _from_report(current: StepState, report: dict) -> StepState:
 def _execute(queue: Queue, step: Step, base: str | None, current: StepState, hooks: Hooks) -> StepState:
     """A DelegateError or any other error fails this step only; Ctrl-C/SIGTERM unwind, the step stays 'running'."""
     try:
-        return _from_report(current, hooks.run_step(step, base, queue.repo))
+        red = hooks.base_check(step, base, queue.repo)
+        if red:
+            return replace(current, status="failed", error=red[:MAX_ERROR_CHARS])
+        return _from_report(step, current, hooks.run_step(step, base, queue.repo))
     except (Interrupted, KeyboardInterrupt):
         raise
     except Exception as exc:

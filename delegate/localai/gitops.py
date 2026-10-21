@@ -119,6 +119,22 @@ def worktree_add(repo: Path, path: Path, branch: str, base: str) -> None:
         git(repo, "worktree", "add", "--quiet", "-b", branch, str(path), base)
 
 
+def worktree_add_detached(repo: Path, path: Path, commit: str) -> None:
+    """A throwaway checkout of `commit` with no branch: nothing to delete afterwards but the worktree."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with REPO_LOCK:
+        git(repo, "worktree", "add", "--quiet", "--detach", str(path), commit)
+
+
+def submodule_paths(repo: Path) -> tuple[str, ...]:
+    """Submodules (index entries of mode 160000) under `repo`, relative to it; none outside a git work tree."""
+    if _exit_code(repo, "rev-parse", "--is-inside-work-tree") != 0:
+        return ()
+    entries = git_bytes(repo, "ls-files", "--stage", "-z").split(b"\0")
+    return tuple(os.fsdecode(path) for meta, _, path in (e.partition(b"\t") for e in entries)
+                 if meta.startswith(b"160000 "))
+
+
 def worktree_remove(repo: Path, path: Path) -> None:
     with REPO_LOCK:
         if _exit_code(repo, "worktree", "remove", "--force", "--force", str(path)) != 0:
