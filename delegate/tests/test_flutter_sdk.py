@@ -205,11 +205,11 @@ def test_run_tests_env_merges_flutter_path_and_reported_errors(tmp_path, monkeyp
 
 
 def _slang_setup(tmp_path: Path, monkeypatch, has_slang: bool = True):
-    """The fake SDK with a dart that echoes its arguments, a worktree with a mobile project,
+    """The fake SDK with a dart that prints one line per argument, a worktree with a mobile project,
     and the main tree's package_config (with or without a slang package). Returns (wt, slang.dart or None)."""
     root = _with_sdk(tmp_path, monkeypatch)
     dart = root / "bin" / "dart"  # before flutter_env: the clone is taken from this file
-    dart.write_text("#!/bin/sh\necho \"$@\"\n")
+    dart.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
     dart.chmod(0o755)
     wt = _wt_with_project(tmp_path, "mobile")
     repo = tmp_path / "repo"
@@ -233,12 +233,12 @@ def test_dart_run_slang_runs_the_script_directly_with_the_projects_package_confi
     env = flutter_sdk.flutter_env(tmp_path / "repo", wt, tmp, os.environ["PATH"])
 
     assert env["PATH"].startswith(str(tmp / "flutter-bin"))
-    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "slang", "--watch"],
+    out = subprocess.run([str(tmp / "flutter-bin" / "dart"), "run", "slang", "--watch", "a b"],
                          cwd=wt / "mobile", capture_output=True, text=True)
 
     assert out.returncode == 0
-    # the fake dart echoes "$@" (space-joined), so the spaced path comes back as two tokens
-    assert out.stdout.split() == ["--packages=.dart_tool/package_config.json"] + str(slang).split() + ["--watch"]
+    # one line per argument: the spaced slang path and the spaced "a b" argument each stay one line
+    assert out.stdout.splitlines() == ["--packages=.dart_tool/package_config.json", str(slang), "--watch", "a b"]
 
 
 def test_dart_run_slang_colon_slang_is_intercepted_too(tmp_path, monkeypatch):
@@ -249,7 +249,7 @@ def test_dart_run_slang_colon_slang_is_intercepted_too(tmp_path, monkeypatch):
                          cwd=wt / "mobile", capture_output=True, text=True)
 
     assert out.returncode == 0
-    assert out.stdout.split() == ["--packages=.dart_tool/package_config.json"] + str(slang).split()
+    assert out.stdout.splitlines() == ["--packages=.dart_tool/package_config.json", str(slang)]
 
 
 def test_other_dart_commands_pass_through(tmp_path, monkeypatch):
@@ -291,3 +291,17 @@ def test_slang_script_reads_a_relative_root_uri_and_skips_broken_configs(tmp_pat
     script.write_text("// fake slang\n")
 
     assert flutter_sdk._slang_script(repo, ["a", "b"]) == script.resolve()
+
+
+@pytest.mark.parametrize("config_text", [
+    "[]",
+    '{"packages": [1]}',
+    '{"packages": [{"name": "slang", "rootUri": 42}]}',
+], ids=["top_level_list", "package_not_an_object", "root_uri_not_a_string"])
+def test_slang_script_treats_valid_json_of_the_wrong_shape_as_no_slang(tmp_path, config_text):
+    """Valid JSON of an unexpected shape is a project without slang, not an exception out of flutter_env."""
+    repo = tmp_path / "repo"
+    (repo / "app" / ".dart_tool").mkdir(parents=True)
+    (repo / "app" / ".dart_tool" / "package_config.json").write_text(config_text)
+
+    assert flutter_sdk._slang_script(repo, ["app"]) is None

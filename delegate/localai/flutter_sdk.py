@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.parse
 import shlex
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 from .errors import DelegateError
@@ -67,22 +67,27 @@ def _slang_script(repo: Path, dirs: list[str]) -> Path | None:
     """bin/slang.dart of the slang package from the first project's package_config (the main tree),
     or None if no project has it: `dart run slang` then just goes through pub as before.
 
-    Broken JSON or a missing slang package is normal, never an exception outward.
+    Broken JSON, a file of an unexpected shape or a missing slang package is normal, never an exception outward.
     """
     for d in dirs:
         config = repo / d / ".dart_tool" / "package_config.json"
         try:
             data = json.loads(config.read_text())
-            pkg = next(p for p in data.get("packages", []) if p.get("name") == "slang")
-            uri = pkg["rootUri"]
-        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        except (OSError, ValueError):
+            continue
+        packages = data.get("packages") if isinstance(data, dict) else None
+        if not isinstance(packages, list):
+            continue
+        pkg = next((p for p in packages if isinstance(p, dict) and p.get("name") == "slang"), None)
+        uri = pkg.get("rootUri") if pkg is not None else None
+        if not isinstance(uri, str):
             continue
         try:
             if uri.startswith("file://"):
                 root = Path(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
             else:  # relative rootUri: relative to this file's .dart_tool dir
                 root = (config.parent / uri).resolve()
-        except (ValueError, TypeError):
+        except (OSError, ValueError):
             continue
         script = root / "bin" / "slang.dart"
         if script.is_file():
