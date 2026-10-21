@@ -128,3 +128,37 @@ def test_scouts_and_ask_stay_local_unless_nvidia_is_requested():
     assert choose_ask(ALL, "nvidia", True)[0].name == "nvidia"
     with pytest.raises(DelegateError):
         choose_ask(ALL, "nvidia", False)
+
+
+def _probes_with_gpu(*healthy):
+    names = ("gpu", "mac", "lenovo", "nvidia")
+    return {n: Probe(n, n in healthy, f"model-{n}", n == "nvidia", "ok" if n in healthy else "down") for n in names}
+
+
+WITH_GPU = _probes_with_gpu("gpu", "mac", "lenovo", "nvidia")
+
+
+@pytest.mark.parametrize("size", ["big", "small"])
+def test_gpu_node_is_the_first_writer_for_every_size(size):
+    assert _names(worker_candidates(WITH_GPU, "auto", size, True)[0])[0] == "gpu"
+
+
+def test_other_nodes_take_tasks_when_gpu_is_down():
+    assert _names(worker_candidates(_probes_with_gpu("mac", "lenovo"), "auto", "small", False)[0]) == ["mac", "lenovo"]
+
+
+def test_gpu_code_is_reviewed_by_mac_then_lenovo_then_itself():
+    gpu = WITH_GPU["gpu"]
+
+    assert choose_reviewer(WITH_GPU, "auto", gpu, True)[0].name == "mac"
+    assert choose_reviewer(_probes_with_gpu("gpu", "lenovo"), "auto", gpu, True)[0].name == "lenovo"
+    assert choose_reviewer(_probes_with_gpu("gpu"), "auto", gpu, True)[0].name == "gpu"
+
+
+@pytest.mark.parametrize("worker", ["mac", "lenovo", "nvidia"])
+def test_gpu_reviews_code_of_other_nodes_first(worker):
+    assert choose_reviewer(WITH_GPU, "auto", WITH_GPU[worker], True)[0].name == "gpu"
+
+
+def test_scouts_prefer_mac_so_gpu_keeps_writing():
+    assert _names(local_candidates(WITH_GPU)) == ["mac", "gpu", "lenovo"]

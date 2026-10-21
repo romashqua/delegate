@@ -144,3 +144,18 @@ def test_paid_cloud_variables_are_ignored(tmp_path):
     text = FULL_ENV + "FIREWORKS_BASE_URL=https://api.fireworks.ai/inference\nFIREWORKS_MODEL=m\nFIREWORKS_KEY_FILE=/k\n"
 
     assert [b.name for b in load_config(_write(tmp_path, text)).backends] == ["mac", "lenovo", "nvidia"]
+
+
+def test_gpu_node_is_a_local_backend_with_one_slot_by_default(tmp_path):
+    cfg = load_config(_write(tmp_path, "GPU_NODE=10.5.0.20:8080\nGPU_MODEL=qwen3.8-27b\n"))
+
+    gpu = cfg.get("gpu")
+    assert [b.name for b in cfg.backends] == ["gpu"]
+    assert (gpu.base_url, gpu.cloud, gpu.health_path) == ("http://10.5.0.20:8080", False, "/health")
+    assert (gpu.worker_slots, gpu.review_slots) == (1, 1)
+
+
+def test_gpu_node_comes_first_among_backends(tmp_path):
+    cfg = load_config(_write(tmp_path, FULL_ENV + "GPU_NODE=10.5.0.20:8080\nGPU_MODEL=m\n"))
+
+    assert [b.name for b in cfg.backends] == ["gpu", "mac", "lenovo", "nvidia"]

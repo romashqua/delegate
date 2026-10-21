@@ -20,7 +20,7 @@ from .errors import DelegateError, Interrupted
 from .paths import state_root
 from .procs import append_private
 
-WORKERS = ("auto", "mac", "lenovo", "nvidia")
+WORKERS = ("auto", "gpu", "mac", "lenovo", "nvidia")
 KEEP_AWAKE = frozenset({"run", "answer", "auto", "resume", "autopilot"})
 CAFFEINATE = "/usr/bin/caffeinate"
 DEFAULT_TIMEOUT_S = 3600  # a local model can think 10-20 min before its first edit

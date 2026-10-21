@@ -1,4 +1,4 @@
-"""Cluster settings from cluster.env: the free worker backends (mac, lenovo, nvidia), models and slots."""
+"""Cluster settings from cluster.env: the free worker backends (gpu, mac, lenovo, nvidia), models and slots."""
 from __future__ import annotations
 
 import re
@@ -16,14 +16,16 @@ HOST_PORT = re.compile(r"([A-Za-z0-9.\-]+):(\d{1,5})")
 MODEL_NAME = re.compile(r"[A-Za-z0-9._:/\-]{1,200}")
 MAX_KEY_CHARS = 4096
 # Local nodes: total llama-server slots (-np); one is kept for review/ask/scout. nvidia: worker count.
-DEFAULT_SLOTS = {"mac": 2, "lenovo": 2, "nvidia": 2}
+DEFAULT_SLOTS = {"gpu": 1, "mac": 2, "lenovo": 2, "nvidia": 2}
 MAX_SLOTS = 8
+# Local llama-server nodes in cluster.env, (name, variable prefix); gpu is the RTX 4090 server.
+LOCAL_NODES = (("gpu", "GPU"), ("mac", "MAC"), ("lenovo", "LENOVO"))
 LOCAL_REVIEW_SLOTS = 1
 
 
 @dataclass(frozen=True)
 class Backend:
-    name: str  # mac | lenovo (local llama-server) | nvidia (LiteLLM -> NVIDIA Build, cloud)
+    name: str  # gpu | mac | lenovo (local llama-server) | nvidia (LiteLLM -> NVIDIA Build, cloud)
     base_url: str
     model: str
     key_file: Path
@@ -91,11 +93,11 @@ def _require(env: Mapping[str, str], names: tuple[str, ...]) -> bool:
 
 def _local_backends(env: Mapping[str, str], key_file: Path) -> list[Backend]:
     found = []
-    for name, prefix, health, cloud in (("mac", "MAC", "/health", False), ("lenovo", "LENOVO", "/health", False)):
+    for name, prefix in LOCAL_NODES:
         if _require(env, (f"{prefix}_NODE", f"{prefix}_MODEL")):
             url = _host_port(env, f"{prefix}_NODE")
             model = _model(env, f"{prefix}_MODEL")
-            found.append(Backend(name, url, model, key_file, cloud, health, *_slots(env, name, cloud)))
+            found.append(Backend(name, url, model, key_file, False, "/health", *_slots(env, name, False)))
     if _require(env, ("NVIDIA_PROXY", "NVIDIA_MODEL")):
         url = _host_port(env, "NVIDIA_PROXY")
         model = _model(env, "NVIDIA_MODEL")
@@ -112,8 +114,10 @@ def load_config(path: Path = DEFAULT_ENV_FILE) -> ClusterConfig:
         raise DelegateError(f"не читается {path}: {exc}") from exc
     key_file = Path(env.get("LOCAL_AI_KEY_FILE") or DEFAULT_KEY_FILE).expanduser()
     backends = _local_backends(env, key_file)
-    if not any(b.name in ("mac", "lenovo") for b in backends):
-        raise DelegateError(f"в {path} нужен хотя бы один локальный узел: MAC_NODE/MAC_MODEL или LENOVO_NODE/LENOVO_MODEL")
+    if not any(not b.cloud for b in backends):
+        raise DelegateError(
+            f"в {path} нужен хотя бы один локальный узел: GPU_NODE/GPU_MODEL, MAC_NODE/MAC_MODEL или LENOVO_NODE/LENOVO_MODEL"
+        )
     claude_bin = str(Path(env["CLAUDE_BIN"]).expanduser()) if env.get("CLAUDE_BIN") else None
     return ClusterConfig(tuple(backends), claude_bin, path.resolve())
 

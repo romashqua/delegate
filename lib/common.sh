@@ -199,6 +199,25 @@ build_llama_cpp() {
   cmake --build "$dir/build" --target llama-server -j "$(cpu_count)"
 }
 
+# install_uv BIN_DIR: uv из релизного архива (Linux x86_64) с проверкой sha256 вместо curl | sh.
+install_uv() {
+  local bin_dir="$1" tmp name=uv-x86_64-unknown-linux-gnu
+  mkdir -p "$bin_dir"
+  export PATH="$bin_dir:$PATH"
+  if command -v uv >/dev/null && [ "$(uv --version | awk '{print $2}')" = "$UV_VERSION" ]; then
+    echo "uv $UV_VERSION уже стоит"
+    return 0
+  fi
+  [ "$(uname -m)" = "x86_64" ] || die "в versions.env только sha256 для x86_64"
+  tmp="$(mktemp -d)"
+  curl -fsSL -o "$tmp/$name.tar.gz" "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$name.tar.gz"
+  verify_sha256 "$tmp/$name.tar.gz" "$UV_LINUX_X86_64_SHA256"
+  tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+  install -m 755 "$tmp/$name/uv" "$tmp/$name/uvx" "$bin_dir/"
+  rm -rf "$tmp"
+  uv --version
+}
+
 # Свободное место для загрузки need_bytes (+5 ГБ запаса) в каталоге dir или ближайшем существующем родителе.
 ensure_free_space() {
   local dir="$1" need_bytes="$2" free_kb need_kb

@@ -90,25 +90,6 @@ install_tailscale() {
   echo "Tailscale-адрес Lenovo: $(tailscale ip -4 | head -1) — впиши в LENOVO_NODE в cluster.env на рабочем месте"
 }
 
-# uv из релизного архива с проверкой sha256 вместо curl | sh.
-install_uv() {
-  local tmp name=uv-x86_64-unknown-linux-gnu
-  mkdir -p "$BIN_DIR"
-  export PATH="$BIN_DIR:$PATH"
-  if command -v uv >/dev/null && [ "$(uv --version | awk '{print $2}')" = "$UV_VERSION" ]; then
-    echo "uv $UV_VERSION уже стоит"
-    return 0
-  fi
-  [ "$(uname -m)" = "x86_64" ] || die "в versions.env только sha256 для x86_64"
-  tmp="$(mktemp -d)"
-  curl -fsSL -o "$tmp/$name.tar.gz" "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$name.tar.gz"
-  verify_sha256 "$tmp/$name.tar.gz" "$UV_LINUX_X86_64_SHA256"
-  tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
-  install -m 755 "$tmp/$name/uv" "$tmp/$name/uvx" "$BIN_DIR/"
-  rm -rf "$tmp"
-  uv --version
-}
-
 download_models() {
   local choice
   for choice in $LENOVO_MODELS; do
@@ -155,7 +136,7 @@ step "Tailscale (сеть кластера и SSH с рабочего места
 install_tailscale
 
 step "uv $UV_VERSION"
-install_uv
+install_uv "$BIN_DIR"
 
 download_models
 

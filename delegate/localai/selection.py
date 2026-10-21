@@ -1,10 +1,11 @@
 """Role assignment: who may write the code, who reviews it, who scouts and who answers `ask`.
 
-Big tasks go to one pool {nvidia, lenovo} (nvidia only in a cloud-on repo); the slot scheduler
-(slots.py) gives the task to whichever member is idle, nvidia first when both are. The two review
-each other (GLM <-> Qwen); small tasks written by mac are reviewed by lenovo, and mac reviews
-only as the fallback (its own code too, in a separate slot, when nobody else is alive). Scouts and `ask`
-stay local (mac, then lenovo) so nvidia's 40 RPM go to real work only.
+The gpu node (Qwen3.8-27B on an RTX 4090, several times faster than the rest) writes first for
+every size; the slot scheduler (slots.py) passes a task on to the next idle member only while gpu is
+busy. Without gpu, big tasks go to {nvidia, lenovo} (nvidia only in a cloud-on repo) and small ones
+to {mac, lenovo}. gpu's code is reviewed by mac (then lenovo), and gpu reviews everybody else's
+first. Scouts and `ask` stay local with mac first, so gpu's single slot keeps writing; nvidia's
+40 RPM go to real work only.
 """
 from __future__ import annotations
 
@@ -13,10 +14,15 @@ from typing import Mapping
 from .backends import Probe
 from .errors import DelegateError
 
-WORKER_ORDER = {"big": ("nvidia", "lenovo"), "small": ("mac", "lenovo")}
+WORKER_ORDER = {"big": ("gpu", "nvidia", "lenovo"), "small": ("gpu", "mac", "lenovo")}
 BIG_FALLBACK = ("mac",)  # only when no member of the big pool is alive
-REVIEWER_ORDER = {"nvidia": ("lenovo", "mac"), "lenovo": ("nvidia", "mac"), "mac": ("lenovo", "mac")}
-LOCAL_ORDER = ("mac", "lenovo")  # scouts and `ask --backend auto`
+REVIEWER_ORDER = {
+    "gpu": ("mac", "lenovo", "gpu"),
+    "nvidia": ("gpu", "lenovo", "mac"),
+    "lenovo": ("gpu", "nvidia", "mac"),
+    "mac": ("gpu", "lenovo", "mac"),
+}
+LOCAL_ORDER = ("mac", "gpu", "lenovo")  # scouts and `ask --backend auto`
 CLOUD_REFUSED = "облако не разрешено в этом репозитории: {name} недоступен, пока пользователь не выполнит delegate cloud on"
 
 Choice = tuple[Probe | None, tuple[str, ...]]
@@ -42,7 +48,7 @@ def _auto_workers(probes: Mapping[str, Probe], size: str, cloud_on: bool) -> Can
     if size == "big":
         fallback = _usable(probes, BIG_FALLBACK, cloud_on)
         if fallback:
-            return tuple(fallback), ("пул больших задач (nvidia, lenovo) недоступен — пишет mac",)
+            return tuple(fallback), ("пул больших задач (gpu, nvidia, lenovo) недоступен — пишет mac",)
     return (), (f"нет живых исполнителей для --size {size}",)
 
 
@@ -88,4 +94,4 @@ def ask_candidates(probes: Mapping[str, Probe], requested: str, cloud_on: bool) 
             return (wanted,), ()
         return (), (f"{requested} недоступен",)
     usable = local_candidates(probes)
-    return usable, (() if usable else ("нет живых локальных узлов (mac, lenovo) для ask",))
+    return usable, (() if usable else ("нет живых локальных узлов (mac, gpu, lenovo) для ask",))

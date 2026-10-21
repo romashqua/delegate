@@ -1,4 +1,4 @@
-"""Scout: a cheap local model (mac, else lenovo; never nvidia) explores the code read-only and writes
+"""Scout: a cheap local model (mac, then gpu, then lenovo; never nvidia) explores the code read-only and writes
 a context brief (<= 1500 words), so the expensive worker or planner starts from distilled facts."""
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def scout_brief(cfg: ClusterConfig, probes: Mapping[str, Probe], cwd: Path, task
                 timeout_s: float, env: Mapping[str, str], log_dir: Path, brief_path: Path) -> tuple[ScoutView, str]:
     candidates = tuple(p.name for p in local_candidates(probes))
     if not candidates:
-        return ScoutView("", "", 0.0, False, "нет живого mac или lenovo для разведки"), ""
+        return ScoutView("", "", 0.0, False, "нет живого mac, gpu или lenovo для разведки"), ""
     try:
         result = read_only_call(cfg, candidates, cwd, SCOUT_SYSTEM, task, label, "scout", timeout_s, env,
                                 log_dir / "scout.log")
