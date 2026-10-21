@@ -69,6 +69,15 @@ def test_load_applies_defaults_and_step_overrides(tmp_path, repo):
     assert a.spec == str(repo / "specs/A.md") and queue.repo == repo
 
 
+def test_load_lets_claude_answer_questions_and_arbitrate_by_default(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", questions="session")], defaults={})
+
+    a, b = load_queue(path, lambda: repo).steps
+
+    assert (a.questions, a.arbiter) == ("claude", "claude")
+    assert b.questions == "session"
+
+
 def test_load_uses_default_repo_when_file_has_none(tmp_path, repo):
     path = tmp_path / "queue.json"
     path.write_text(json.dumps({"steps": [step("A")]}), encoding="utf-8")

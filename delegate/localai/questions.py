@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .claude_cli import JUDGE_EFFORT, READ_TOOLS, ClaudeReply, architect_argv, architect_env, run_claude
+from .claude_cli import ANSWER_MODEL, JUDGE_EFFORT, READ_TOOLS, ClaudeReply, architect_argv, architect_env, run_claude
 from .claude_settings import architect_settings, write_settings
 from .prompts import ARCHITECT_ANSWER_SYSTEM, architect_answer, worker_answer
 from .stages import call_worker
@@ -25,7 +25,8 @@ class QuestionStep:
 def _ask_claude(ctx: RunContext, state: RunState, question: str) -> ClaudeReply:
     wt = Path(state.worktree)
     settings = write_settings(ctx.run_dir / "architect-settings.json", architect_settings(wt, None))
-    argv = architect_argv(ctx.claude_bin, settings, ARCHITECT_ANSWER_SYSTEM, READ_TOOLS, effort=JUDGE_EFFORT)
+    argv = architect_argv(ctx.claude_bin, settings, ARCHITECT_ANSWER_SYSTEM, READ_TOOLS, effort=JUDGE_EFFORT,
+                         model_name=ANSWER_MODEL)
     log = ctx.run_dir / "logs" / f"architect-q{len(state.questions)}.log"
     return run_claude(argv, architect_env(ctx.env), wt, architect_answer(state.request.spec, question),
                       state.request.timeout_s, log)

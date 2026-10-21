@@ -24,8 +24,9 @@ WORKERS = ("auto", "gpu", "mac", "lenovo", "nvidia")
 CHOICES = {"size": ("big", "small"), "worker": WORKERS, "reviewer": (*WORKERS, "none"),
            "questions": ("session", "claude"), "arbiter": ("session", "claude"), "scout": ("auto", "on", "off")}
 FIX_ROUNDS = range(4)
-BUILTIN = {"size": "small", "worker": "auto", "reviewer": "auto", "fix_rounds": 1, "questions": "session",
-           "arbiter": "session", "scout": "auto", "timeout": 3600}  # the defaults of `delegate run`
+# the defaults of `delegate run`, except questions/arbiter: a queue runs unattended, so Claude answers (s252)
+BUILTIN = {"size": "small", "worker": "auto", "reviewer": "auto", "fix_rounds": 1, "questions": "claude",
+           "arbiter": "claude", "scout": "auto", "timeout": 3600}
 STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", *BUILTIN})
 STEP_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MAX_QUEUE_BYTES = 1_000_000

@@ -36,6 +36,7 @@ READ_TOOLS = "Read,Glob,Grep"
 ARBITER_TOOLS = "Read,Edit,Glob,Grep"
 TAKEOVER_TOOLS = "Read,Edit,Write,Glob,Grep"  # creates files, never runs commands
 ARCHITECT_MODEL = "opus"
+ANSWER_MODEL = "sonnet"  # answers to the worker and the arbiter: owner directive s252, Sonnet not Opus
 ARCHITECT_EFFORT = "max"  # takeover: Claude writes the code itself
 JUDGE_EFFORT = "high"  # plan, answers, arbiter, final review: at max one plan cost 46k output tokens
 EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
@@ -128,10 +129,10 @@ def worker_env(source: Mapping[str, str], backend: Backend, key: str, config_dir
 
 
 def architect_argv(claude_bin: str, settings: Path, system_prompt: str, tools: str,
-                   effort: str = ARCHITECT_EFFORT) -> list[str]:
+                   effort: str = ARCHITECT_EFFORT, model_name: str = ARCHITECT_MODEL) -> list[str]:
     if effort not in EFFORTS:
         raise DelegateError(f"недопустимый effort: {effort!r}")
-    model = ["--model", ARCHITECT_MODEL, "--effort", effort, "--no-session-persistence"]
+    model = ["--model", model_name, "--effort", effort, "--no-session-persistence"]
     return [claude_bin, "-p", "--output-format", "json", *_isolation(settings, tools, system_prompt), *model]
 
 

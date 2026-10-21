@@ -78,6 +78,14 @@ def test_architect_env_uses_subscription_not_api():
         assert leaked not in env
 
 
+def test_architect_argv_uses_opus_unless_a_model_is_named():
+    plan = architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read")
+    answer = architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read", model_name="sonnet")
+
+    assert _flag(plan, "--model") == "opus"
+    assert _flag(answer, "--model") == "sonnet"
+
+
 def test_architect_argv_never_uses_bare_and_has_no_bash():
     argv = architect_argv("/bin/claude", Path("/s.json"), "SYS", "Read,Glob,Grep")
 

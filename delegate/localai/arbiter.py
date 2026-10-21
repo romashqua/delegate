@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import gitops
-from .claude_cli import ARBITER_TOOLS, JUDGE_EFFORT, ClaudeReply, architect_argv, architect_env, run_claude
+from .claude_cli import ANSWER_MODEL, ARBITER_TOOLS, JUDGE_EFFORT, ClaudeReply, architect_argv, architect_env, run_claude
 from .claude_settings import architect_settings, write_settings
 from .outcome import effective_round, status_after_arbiter
 from .prompts import ARBITER_SYSTEM, arbiter_task, tests_summary
@@ -40,7 +40,8 @@ def _prompt(state: RunState) -> str:
 def arbitrate(ctx: RunContext, state: RunState) -> tuple[RunState, str]:
     wt = Path(state.worktree)
     settings = write_settings(ctx.run_dir / "arbiter-settings.json", architect_settings(wt, ctx.scope))
-    argv = architect_argv(ctx.claude_bin, settings, ARBITER_SYSTEM, ARBITER_TOOLS, effort=JUDGE_EFFORT)
+    argv = architect_argv(ctx.claude_bin, settings, ARBITER_SYSTEM, ARBITER_TOOLS, effort=JUDGE_EFFORT,
+                          model_name=ANSWER_MODEL)
     reply = run_claude(argv, architect_env(ctx.env), wt, _prompt(state), state.request.timeout_s,
                        ctx.run_dir / "logs" / "arbiter.log")
     view = parse_arbiter(reply)
