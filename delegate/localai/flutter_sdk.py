@@ -9,9 +9,13 @@ step's commands go with --no-pub and the dependencies come from the main tree's
 .dart_tool/package_config.json (absolute paths, valid as is). `dart run slang` goes around
 pub altogether — a direct run of bin/slang.dart with --packages from the main tree, because
 the SDK clone makes pub's resolution "stale" and pub would go to the network.
+A command written without --no-pub must not go to pub either: Flutter skips pub get only when
+pubspec.yaml is older than pubspec.lock and package_config.json and .dart_tool/version exists, so a
+fresh worktree is stamped like the main tree (see _stamp_pub_state) when it shares its pubspec and lock.
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import shlex
@@ -124,6 +128,27 @@ def _write_wrappers(sdk: Path, tmp: Path, pub_cache: Path, slang: Path | None = 
     return bin_dir
 
 
+def _same_content(a: Path, b: Path) -> bool:
+    return a.is_file() and b.is_file() and filecmp.cmp(a, b, shallow=False)
+
+
+def _stamp_pub_state(source: Path, target: Path) -> None:
+    """Make the worktree project look as pub-fresh as the main tree's, so Flutter does not run pub get.
+
+    A checkout stamps pubspec.yaml and pubspec.lock with its own time and has no .dart_tool/version, while
+    the copied package_config keeps the old time: Flutter decides "stale" and goes to pub.dev. Only when the
+    pubspec and the lock equal the main tree's — then its package_config describes this worktree too;
+    otherwise the decision stays Flutter's (an honest red, not a hidden one)."""
+    version = source / ".dart_tool" / "version"
+    names = ("pubspec.yaml", "pubspec.lock")
+    if not version.is_file() or not all(_same_content(source / n, target / n) for n in names):
+        return
+    shutil.copy2(version, target / ".dart_tool" / "version")
+    for name in names:
+        stat = (source / name).stat()
+        os.utime(target / name, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
 def _copy_package_configs(repo: Path, wt: Path, dirs: list[str]) -> None:
     """Fresh worktrees have no .dart_tool; copy the main tree's package_config (never overwrite)."""
     for d in dirs:
@@ -136,6 +161,7 @@ def _copy_package_configs(repo: Path, wt: Path, dirs: list[str]) -> None:
         graph = repo / d / ".dart_tool" / "package_graph.json"
         if graph.is_file():
             shutil.copy2(graph, target.parent / "package_graph.json")
+        _stamp_pub_state(repo / d, wt / d)
 
 
 def flutter_env(repo: Path, wt: Path, tmp: Path, path_env: str) -> dict[str, str]:

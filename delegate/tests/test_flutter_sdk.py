@@ -149,6 +149,63 @@ def test_existing_package_config_is_never_overwritten(tmp_path, monkeypatch):
     assert (wt / "app" / ".dart_tool" / "package_config.json").read_text() == "{'packages': ['mine']}\n"
 
 
+def _pub_is_fresh(project: Path) -> bool:
+    """Flutter's own rule for skipping `pub get` (flutter_tools/lib/src/dart/pub.dart, checkUpToDate):
+    pubspec.lock exists, pubspec.yaml is older than both pubspec.lock and package_config.json,
+    and .dart_tool/version exists (its content is the SDK version, the same in the clone)."""
+    yaml, lock = project / "pubspec.yaml", project / "pubspec.lock"
+    config, version = project / ".dart_tool" / "package_config.json", project / ".dart_tool" / "version"
+    return (lock.is_file() and config.is_file() and version.is_file()
+            and yaml.stat().st_mtime_ns < lock.stat().st_mtime_ns and yaml.stat().st_mtime_ns < config.stat().st_mtime_ns)
+
+
+def _main_tree_project(repo: Path, lock: str = "packages: {}\n") -> Path:
+    """A main-tree project where pub get ran after the pubspec was written (yaml < lock == config)."""
+    app = repo / "app"
+    (app / ".dart_tool").mkdir(parents=True)
+    (app / "pubspec.yaml").write_text("name: app\n")
+    (app / "pubspec.lock").write_text(lock)
+    (app / ".dart_tool" / "package_config.json").write_text("{'packages': []}\n")
+    (app / ".dart_tool" / "version").write_text("3.9.0")
+    os.utime(app / "pubspec.yaml", ns=(1_000_000_000_000_000_000,) * 2)
+    for later in (app / "pubspec.lock", app / ".dart_tool" / "package_config.json"):
+        os.utime(later, ns=(1_000_000_100_000_000_000,) * 2)
+    return app
+
+
+def test_fresh_worktree_with_the_same_lock_makes_pub_get_unnecessary(tmp_path, monkeypatch):
+    """git checkout stamps yaml and lock with the checkout time and the copied package_config keeps the
+    old one, and .dart_tool/version is absent: Flutter then runs pub get (the network) for a command without
+    --no-pub. The worktree must look exactly as up to date as the main tree whose lock it shares."""
+    _with_sdk(tmp_path, monkeypatch)
+    wt = _wt_with_project(tmp_path, "app")
+    repo = tmp_path / "repo"
+    _main_tree_project(repo)
+    (wt / "app" / "pubspec.lock").write_text("packages: {}\n")  # a checkout: lock after yaml, both newer than the config
+    assert not _pub_is_fresh(wt / "app")
+
+    flutter_sdk.flutter_env(repo, wt, tmp_path / "tmp", os.environ["PATH"])
+
+    assert _pub_is_fresh(wt / "app")
+    assert (wt / "app" / ".dart_tool" / "version").read_text() == "3.9.0"
+    assert (wt / "app" / "pubspec.yaml").read_text() == "name: app\n"  # only the mtime is touched
+
+
+def test_worktree_with_another_lock_is_not_declared_up_to_date(tmp_path, monkeypatch):
+    """The base's lock differs from the main tree's: the copied package_config does not describe it,
+    so pub get must stay Flutter's call (an honest red), not be hidden by stamps."""
+    _with_sdk(tmp_path, monkeypatch)
+    wt = _wt_with_project(tmp_path, "app")
+    repo = tmp_path / "repo"
+    _main_tree_project(repo)
+    (wt / "app" / "pubspec.lock").write_text("packages: {new_dep: {}}\n")
+
+    flutter_sdk.flutter_env(repo, wt, tmp_path / "tmp", os.environ["PATH"])
+
+    assert not _pub_is_fresh(wt / "app")
+    assert not (wt / "app" / ".dart_tool" / "version").exists()
+
+
 def test_failing_cp_is_a_delegate_error(tmp_path, monkeypatch):
     """A broken clone must be reported as DelegateError (run_tests turns it into a
     'could not run' outcome), not as an exception or a half-cloned SDK."""
