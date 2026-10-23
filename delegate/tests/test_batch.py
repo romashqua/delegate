@@ -492,3 +492,159 @@ def test_empty_integration_list_means_none(tmp_path, repo):
     path = write_queue(tmp_path, repo, [step("A", integration=[], test=None)])
 
     assert load_queue(path, lambda: repo).steps[0].integration == ()
+
+
+# --- @ok: base and needs (s260): one line of green steps, a failure does not cut the queue ---
+
+def test_ok_base_follows_the_last_ok_step_above_and_skips_failed_ones(tmp_path, repo):
+    steps = [step("A", base="@ok:main"), step("B", base="@ok:main"), step("C", base="@ok:main"),
+             step("D", base="@ok:main")]
+    path = write_queue(tmp_path, repo, steps)
+    fake = Fake({"B": "tests_failed"})
+
+    report = go(path, fake)
+
+    assert fake.calls == [("A", "main"), ("B", "local-ai/A"), ("C", "local-ai/A"), ("D", "local-ai/C")]
+    assert (report["ok"], report["failed"], report["skipped"]) == (3, 1, 0)
+
+
+def test_ok_base_falls_back_to_the_given_branch_when_nothing_is_ok_above(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", base="@ok:s259/integration"), step("B", base="@ok:s259/integration")])
+    fake = Fake({"A": "error"})
+
+    go(path, fake)
+
+    assert fake.calls == [("A", "s259/integration"), ("B", "s259/integration")]
+
+
+def test_ok_base_sees_ok_steps_of_an_earlier_run(tmp_path, repo):
+    steps = [step("A", base="@ok:main"), step("B", base="@ok:main"), step("C", base="@ok:main")]
+    path = write_queue(tmp_path, repo, steps)
+    go(path, Fake({"B": "question", "C": "question"}))
+    fake = Fake()
+
+    go(path, fake)
+
+    assert fake.calls == [("B", "local-ai/A"), ("C", "local-ai/B")]
+
+
+def test_queue_result_is_the_branch_of_the_last_ok_step(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", base="@ok:main"), step("B", base="@ok:main")])
+
+    report = go(path, Fake({"B": "error"}))
+
+    assert report["last_ok_branch"] == "local-ai/A"
+
+
+def test_queue_result_is_null_when_nothing_is_ok(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")])
+
+    assert go(path, Fake({"A": "error"}))["last_ok_branch"] is None
+
+
+def test_base_check_gets_the_resolved_ok_branch(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", base="@ok:main"), step("B", base="@ok:main")])
+    fake = Fake()
+    seen = []
+    fake.extra_hooks["base_check"] = lambda step_, base, repo_: seen.append((step_.id, base))
+
+    go(path, fake)
+
+    assert seen == [("A", "main"), ("B", "local-ai/A")]
+
+
+def test_needs_not_ok_skips_the_step_with_a_reason(tmp_path, repo):
+    steps = [step("W1"), step("W2"), step("W3", needs=["W1", "W2"]), step("W4", needs=["W1"])]
+    path = write_queue(tmp_path, repo, steps)
+    fake = Fake({"W2": "tests_failed"})
+
+    report = go(path, fake)
+
+    assert [c[0] for c in fake.calls] == ["W1", "W2", "W4"]
+    states = saved(path)
+    assert states["W3"]["status"] == "skipped" and "needs W2" in states["W3"]["error"]
+    assert "failed" in states["W3"]["error"]
+    assert states["W4"]["status"] == "ok"
+    assert (report["ok"], report["failed"], report["skipped"]) == (2, 1, 1)
+
+
+def test_needs_skipped_step_makes_its_dependents_skipped_too(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", needs=["A"]), step("C", needs=["B"])])
+
+    go(path, Fake({"A": "error"}))
+
+    states = saved(path)
+    assert states["B"]["status"] == "skipped" and states["C"]["status"] == "skipped"
+    assert "needs B" in states["C"]["error"] and "skipped" in states["C"]["error"]
+
+
+def test_needs_combines_with_ok_base(tmp_path, repo):
+    steps = [step("A", base="@ok:main"), step("B", base="@ok:main"), step("C", base="@ok:main", needs=["A"]),
+             step("D", base="@ok:main", needs=["B"])]
+    path = write_queue(tmp_path, repo, steps)
+    fake = Fake({"B": "error"})
+
+    go(path, fake)
+
+    assert fake.calls == [("A", "main"), ("B", "local-ai/A"), ("C", "local-ai/A")]
+    assert saved(path)["D"]["status"] == "skipped"
+
+
+def test_needs_is_checked_again_on_rerun(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", needs=["A"])])
+    go(path, Fake({"A": "error"}))
+    fake = Fake()
+
+    report = go(path, fake)
+
+    assert [c[0] for c in fake.calls] == ["A", "B"] and report["ok"] == 2
+
+
+@pytest.mark.parametrize("steps, message", [
+    ([step("A", needs=["Z"])], "Z"),
+    ([step("A", needs=["B"]), step("B")], "выше"),
+    ([step("A", needs=["A"])], "выше"),
+    ([step("A"), step("B", needs="A")], "needs"),
+    ([step("A"), step("B", needs=[""])], "needs"),
+    ([step("A"), step("B", needs=[1])], "needs"),
+    ([step("A", base="@ok:")], "@ok:"),
+    ([step("A", base="@ok:  ")], "@ok:"),
+])
+def test_load_rejects_bad_needs_and_ok_base(tmp_path, repo, steps, message):
+    path = write_queue(tmp_path, repo, steps)
+
+    with pytest.raises(DelegateError, match=message):
+        load_queue(path, lambda: repo)
+
+
+def test_load_names_the_step_and_the_missing_need(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", needs=["A", "Z9"])])
+
+    with pytest.raises(DelegateError, match=r"шаг B needs: Z9 .*очереди"):
+        load_queue(path, lambda: repo)
+
+
+def test_load_reads_needs_and_defaults_to_none(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", needs=["A"])])
+
+    a, b = load_queue(path, lambda: repo).steps
+
+    assert a.needs == () and b.needs == ("A",)
+
+
+def test_needs_is_a_step_field_not_a_default(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A")], defaults={"needs": ["A"]})
+
+    with pytest.raises(DelegateError, match="defaults"):
+        load_queue(path, lambda: repo)
+
+
+def test_legacy_base_step_id_and_branch_still_work(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A"), step("B", base="A"), step("C", base="feature/x"), step("D", base="B")])
+    fake = Fake({"B": "error"})
+
+    report = go(path, fake)
+
+    assert fake.calls == [("A", None), ("B", "local-ai/A"), ("C", "feature/x")]
+    assert saved(path)["D"]["status"] == "skipped" and "база B не готова" in saved(path)["D"]["error"]
+    assert report["last_ok_branch"] == "local-ai/C"

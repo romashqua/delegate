@@ -45,6 +45,7 @@ def _round_view(round_: Round) -> dict:
         "violations": list(round_.violations),
         "commit": round_.commit[:12] if round_.commit else None,
         "tests_passed": round_.tests_passed,
+        "integration_passed": round_.integration_passed,
         "test_changes": list(round_.test_changes),
         "review": None if review is None else {"verdict": review.verdict, "backend": review.backend},
         "seconds": round_.seconds,

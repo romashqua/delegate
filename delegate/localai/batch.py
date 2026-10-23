@@ -1,12 +1,15 @@
 """`delegate batch <queue.json>`: steps cut by the architect run one after another on the cluster, each exactly like
 `delegate run`, with no Claude calls. A step may start from the branch an earlier step of the same queue made
-(`base` = that step's id). A failed step skips everything that builds on it; independent steps go on. Progress
+(`base` = that step's id). A failed step skips everything that builds on it; independent steps go on.
+`"base": "@ok:<branch>"` starts the step from the branch of the last `ok` step above it in the queue (from <branch>
+when none is ok yet), so green steps pile up in one line and a failure does not cut it; `"needs": ["W10", ...]`
+lists earlier steps that must all be `ok`, else the step is `skipped`. Progress
 lives in `<name>.state.json` next to the queue file, so a rerun skips the finished steps and redoes the rest.
 Nothing is merged into the user's branch here — that stays `delegate merge`.
 
 Queue file: {"repo": path|null, "defaults": {...}, "steps": [step, ...]}. A step: id, spec, scope, and optionally
 read, test, base, size, worker, reviewer, fix_rounds, questions, arbiter, scout, timeout (all but id, spec, scope,
-read, test, base may sit in "defaults"), `base_red_ok` and `integration`: a list of Go packages (`./svc/x` or
+read, test, base, needs may sit in "defaults"), `base_red_ok` and `integration`: a list of Go packages (`./svc/x` or
 `./svc/x/...`, each covering a path of `scope`) whose integration tests delegate runs on Docker, outside the
 sandbox, after a green `test` (needs `test`; never in "defaults"). Before a step with `test` starts, its `test` runs on the
 base (HEAD, the `base` branch or the branch of an earlier step) in a throwaway worktree, within the step's
@@ -41,7 +44,8 @@ FIX_ROUNDS = range(4)
 # the defaults of `delegate run`, except questions/arbiter: a queue runs unattended, so Claude answers (s252)
 BUILTIN = {"size": "small", "worker": "auto", "reviewer": "auto", "fix_rounds": 1, "questions": "claude",
            "arbiter": "claude", "scout": "auto", "timeout": 3600}
-STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", "base_red_ok", "integration", *BUILTIN})
+STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", "needs", "base_red_ok", "integration", *BUILTIN})
+OK_BASE = "@ok:"  # base = the branch of the last ok step above; the rest is the fallback branch
 STEP_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MAX_QUEUE_BYTES = 1_000_000
 MAX_ERROR_CHARS = 300
@@ -63,9 +67,10 @@ class Step:
     arbiter: str
     scout: str
     timeout: int
-    base: str | None  # id of an earlier step, or a branch/commit as in `run --base`; None = HEAD
+    base: str | None  # id of an earlier step, `@ok:<branch>`, or a branch/commit as in `run --base`; None = HEAD
     base_red_ok: bool = False  # the base is red by design: skip the test-on-base check
     integration: tuple[str, ...] = ()  # Go packages for the Docker integration run after a green test
+    needs: tuple[str, ...] = ()  # ids of earlier steps that must all be ok, else this step is skipped
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,9 @@ def _build_step(raw: Any, defaults: dict, repo: Path, position: int) -> Step:
         raise DelegateError(f"{label} fix_rounds: от 0 до {FIX_ROUNDS[-1]}")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
         raise DelegateError(f"{label} timeout: целое число секунд")
+    base = merged.get("base")
+    if isinstance(base, str) and base.startswith(OK_BASE) and not base[len(OK_BASE):].strip():
+        raise DelegateError(f"{label} base: после {OK_BASE} нужна запасная ветка")
     for key in ("test", "base"):
         if merged.get(key) is not None and (not isinstance(merged[key], str) or not merged[key].strip()):
             raise DelegateError(f"{label} {key}: строка или null")
@@ -126,13 +134,14 @@ def _build_step(raw: Any, defaults: dict, repo: Path, position: int) -> Step:
         scope = _str_list("scope", merged.get("scope"), required=True)
         read = _str_list("read", merged.get("read", []), required=False)
         integration = _str_list("integration", merged.get("integration", []), required=False)
+        needs = _str_list("needs", merged.get("needs", []), required=False)
         if integration and merged.get("test") is None:
             raise DelegateError("integration требует test")
         check_packages(integration, scope)
     except DelegateError as exc:
         raise DelegateError(f"{label} {exc}") from exc
     return Step(sid, str(repo / spec), scope, read, merged.get("test"), fix_rounds=rounds, timeout=timeout,
-                base=merged.get("base"), base_red_ok=red_ok, integration=integration, **choices)
+                base=merged.get("base"), base_red_ok=red_ok, integration=integration, needs=needs, **choices)
 
 
 def _check_bases(steps: tuple[Step, ...]) -> None:
@@ -143,6 +152,10 @@ def _check_bases(steps: tuple[Step, ...]) -> None:
             raise DelegateError(f"шаг {step.id}: id повторяется")
         if step.base in ids and step.base not in seen:
             raise DelegateError(f"шаг {step.id} base: {step.base} должен стоять в очереди выше")
+        for need in step.needs:
+            if need not in seen:
+                where = "должен стоять в очереди выше" if need in ids else "нет в очереди"
+                raise DelegateError(f"шаг {step.id} needs: {need} {where}")
         seen.add(step.id)
 
 
@@ -256,21 +269,44 @@ def _put(states: tuple[StepState, ...], index: int, new: StepState) -> tuple[Ste
     return states[:index] + (new,) + states[index + 1:]
 
 
+def _blocker(step: Step, states: tuple[StepState, ...]) -> str | None:
+    """Why the step must not start: the step it builds on, or one of its `needs`, did not end ok."""
+    by_id = {s.id: s for s in states}
+    owner = by_id.get(step.base) if step.base else None  # base names an earlier step of this queue
+    if owner is not None and owner.status != "ok":
+        return f"база {owner.id} не готова"
+    bad = next((by_id[n] for n in step.needs if by_id[n].status != "ok"), None)
+    return None if bad is None else f"needs {bad.id} не готов ({bad.status})"
+
+
+def _base_ref(step: Step, states: tuple[StepState, ...], index: int) -> str | None:
+    """The `--base` of the step's run. `@ok:<fallback>` = the branch of the last ok step above it, else the fallback."""
+    if step.base is not None and step.base.startswith(OK_BASE):
+        return _last_ok_branch(states[:index]) or step.base[len(OK_BASE):].strip()
+    owner = next((s for s in states if s.id == step.base), None)
+    return owner.branch if owner else step.base
+
+
+def _last_ok_branch(states: tuple[StepState, ...]) -> str | None:
+    return next((s.branch for s in reversed(states) if s.status == "ok" and s.branch), None)
+
+
 def _run_one(queue: Queue, index: int, states: tuple[StepState, ...], hooks: Hooks, files: tuple[Path, Path]
              ) -> tuple[StepState, ...]:
     step, (state_file, log_file) = queue.steps[index], files
-    owner = next((s for s in states if s.id == step.base), None)  # base names an earlier step of this queue
-    if owner is not None and owner.status != "ok":
-        append_private(log_file, f"== {step.id} skipped base={owner.id}")
-        skipped = StepState(step.id, "skipped", error=f"база {owner.id} не готова")
+    blocker = _blocker(step, states)
+    if blocker is not None:
+        append_private(log_file, f"== {step.id} skipped {blocker}")
+        skipped = StepState(step.id, "skipped", error=blocker)
         save_state(state_file, _put(states, index, skipped))
         return _put(states, index, skipped)
     started = hooks.clock()
     running = StepState(step.id, "running", started_at=stamp(started, "%Y-%m-%dT%H:%M:%S"))
+    base = _base_ref(step, states, index)
     states = _put(states, index, running)
     save_state(state_file, states)
     append_private(log_file, f"== {step.id} start {stamp(started, '%H:%M:%S')}")
-    done = _execute(queue, step, owner.branch if owner else step.base, running, hooks)
+    done = _execute(queue, step, base, running, hooks)
     ended = hooks.clock()
     done = replace(done, ended_at=stamp(ended, "%Y-%m-%dT%H:%M:%S"), seconds=round(ended - started, 1))
     append_private(log_file, f"== {step.id} end {stamp(ended, '%H:%M:%S')} status={done.status} "
@@ -282,7 +318,8 @@ def _run_one(queue: Queue, index: int, states: tuple[StepState, ...], hooks: Hoo
 
 def _summary(states: tuple[StepState, ...]) -> dict:
     count = {name: sum(1 for s in states if s.status == name) for name in ("ok", "failed", "skipped")}
-    return {"status": "ok" if count["ok"] == len(states) else "failed", "steps": [asdict(s) for s in states], **count}
+    return {"status": "ok" if count["ok"] == len(states) else "failed", "steps": [asdict(s) for s in states],
+            "last_ok_branch": _last_ok_branch(states), **count}
 
 
 def run_batch(queue_file: Path, hooks: Hooks, env: Mapping[str, str], default_repo: Callable[[], Path],

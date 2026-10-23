@@ -299,6 +299,18 @@ delegate turns --log node.log [--top 5]              # скорость по х�
 
 `delegate batch queue.json` проходит шаги из файла по одному, каждый как `delegate run`, без вызовов Claude. Рядом пишутся `queue.state.json` и `queue.log`; повторный запуск пропускает готовые шаги. Формат: `{"repo": путь|null, "defaults": {...}, "steps": [...]}`; у шага обязательны `id`, `spec`, `scope`, остальные поля: `read`, `test`, `base`, `size`, `worker`, `reviewer`, `fix_rounds`, `questions`, `arbiter`, `scout`, `timeout`, `base_red_ok`, `integration`.
 
+- Длинная очередь без обрыва цепочки. `"base": "@ok:<ветка>"` — шаг стартует от ветки последнего шага выше по очереди со статусом `ok`; если такого ещё нет, от `<ветки>` (запасная, ветка репо очереди). Удачные шаги копятся в одной линии, упавший её не обрывает; итог очереди — `last_ok_branch` в отчёте. `"needs": ["W10", "W11"]` — id шагов выше, которые все должны быть `ok`; иначе шаг `skipped` с причиной в state («needs W10 не готов (failed)»). `needs` — поле шага, в `defaults` не кладётся; id, которого нет в очереди или который стоит ниже, очередь отклоняет при загрузке. Повторный запуск пропускает `ok`-шаги, `@ok:` и `needs` считаются по state заново, с учётом `ok` прошлого прогона. Старые `"base": "<id шага>"` и `"base": "<ветка>"` работают как раньше.
+
+  ```json
+  {"steps": [
+    {"id": "W10", "spec": "specs/w10.md", "scope": ["a.go"], "base": "@ok:s259/integration"},
+    {"id": "W11", "spec": "specs/w11.md", "scope": ["b.go"], "base": "@ok:s259/integration"},
+    {"id": "W12", "spec": "specs/w12.md", "scope": ["c.go"], "base": "@ok:s259/integration", "needs": ["W10", "W11"]}
+  ]}
+  ```
+
+  Если W11 упал, W12 пропущен (`needs`), а следующий шаг без `needs` стартует от ветки W10.
+- В отчёте `delegate run` у каждого раунда есть `integration_passed`: `true`/`false` — результат Docker-integration, `null` — не запускался или не смог запуститься.
 - Ревьюер ответил не JSON-вердиктом: вердикт запрашивается ещё раз. Если и второй раз не по формату, а `test` шага зелёный, шаг `ok` (`report_status` остаётся `unreviewed`, в `error` пометка «вердикт не по формату, test зелёный»). Красный `test` или ревьюер, который не ответил вовсе, дают `failed`.
 - `scope` внутри git-подмодуля очередь отклоняет сразу, до запуска: «scope … в подмодуле …: укажи repo=<repo>/<подмодуль>».
 - `integration` — список Go-пакетов (`./svc/x` или `./svc/x/...`), каждый обязан покрывать путь из `scope`; нужен `test`, в `defaults` не кладётся. После зелёного `test` delegate сам гоняет их integration-тесты на Docker вне песочницы: `go test -tags integration -p 1 -count=1 -timeout=<timeout>s <пакеты>` из worktree шага, один такой прогон на машину (замок `integration.lock`, ожидание не дольше `timeout`). Красный прогон идёт исполнителю следующим раундом; нет `go` или сокета Docker — ошибка инфраструктуры (`error`), без раунда правки. На базе integration не гоняется. Из CLI: `delegate run --integration PKG` (повторяемый, нужен `--test`).

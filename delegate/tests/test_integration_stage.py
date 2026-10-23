@@ -121,3 +121,24 @@ def test_integration_infrastructure_error_is_an_error_not_a_fix_round(tmp_path, 
     assert (round_.tests_passed, round_.integration_passed) == (None, None)
     assert report["status"] == "error" and "Docker недоступен" in report["error"]
     assert len(state.rounds) == 1 and len(stub.integration_runs) == 1
+
+
+def test_report_round_view_carries_the_integration_verdict(tmp_path, repo, fake_backend, fake_claude, monkeypatch):
+    Stub(monkeypatch, integration=RED)
+    fake_claude.program(worker=[GOOD])
+
+    _, red = _start(tmp_path, fake_backend, repo)
+
+    assert red["rounds"][0]["integration_passed"] is False
+
+
+def test_report_round_view_integration_is_true_when_green_and_null_when_not_run(tmp_path, repo, fake_backend,
+                                                                              fake_claude, monkeypatch):
+    Stub(monkeypatch)
+    fake_claude.program(worker=[GOOD])
+
+    _, green = _start(tmp_path, fake_backend, repo)
+    _, none = _start(tmp_path, fake_backend, repo, integration=())
+
+    assert green["rounds"][0]["integration_passed"] is True
+    assert none["rounds"][0]["integration_passed"] is None
