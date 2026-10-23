@@ -42,6 +42,7 @@ class RunRequest:
     artifacts: tuple[str, ...] = ()  # extra exact artifact names (git config local-ai.artifact)
     brief: str = ""  # a ready scout brief (the auto goal's), shown to the worker only when scout is off
     allow_test_removal: bool = False  # the step may remove or weaken tests (the finish_round gate is off)
+    integration: tuple[str, ...] = ()  # Go packages whose integration tests delegate runs on Docker after a green test
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class Round:
     test_changes: tuple[str, ...] = ()  # paths the test run itself created or changed
     worker_timed_out: bool = False  # stopped at the time limit; its session may be continued
     rechecked: bool = False  # no new commit, but tests and review ran again on the branch tip
+    integration_passed: bool | None = None  # None: not run (no packages, red test) or could not run
 
 
 @dataclass(frozen=True)

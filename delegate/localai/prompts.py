@@ -13,9 +13,23 @@ def _bullets(items: tuple[str, ...]) -> str:
     return "\n".join(f"- {item}" for item in items) or "- (none)"
 
 
-def _tests_rule(test: str | None, wrapper: Path | None) -> str:
+def _integration_note(packages: tuple[str, ...]) -> str:
+    """The worker has no Docker; without this sentence it burns turns on testcontainers that cannot start."""
+    return (
+        f" After each round delegate itself runs the integration tests of the packages {', '.join(packages)} "
+        "on Docker; you have no Docker, so do not try to run them. A red run comes back as the test output "
+        "in the next round."
+    )
+
+
+def _tests_rule(test: str | None, wrapper: Path | None, integration: tuple[str, ...] = ()) -> str:
     if not test:
         return "There is no test command; check your work by reading the code."
+    note = _integration_note(integration) if integration else ""
+    return _acceptance_rule(test, wrapper) + note
+
+
+def _acceptance_rule(test: str, wrapper: Path | None) -> str:
     if wrapper is not None:
         return (
             f"Run the acceptance tests with `{wrapper}` and fix failures before you finish: type exactly this "
@@ -36,8 +50,8 @@ def _tests_rule(test: str | None, wrapper: Path | None) -> str:
 
 
 def worker_system(scope: tuple[str, ...], read: tuple[str, ...], test: str | None,
-                  test_wrapper: Path | None = None) -> str:
-    tests = _tests_rule(test, test_wrapper)
+                  test_wrapper: Path | None = None, integration: tuple[str, ...] = ()) -> str:
+    tests = _tests_rule(test, test_wrapper, integration)
     return (
         "You are a worker on a delegated coding task inside a disposable git worktree.\n"
         "- Implement exactly the specification, nothing more.\n"

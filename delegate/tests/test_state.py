@@ -112,3 +112,18 @@ def test_new_run_id_format():
 
     assert st.run_dir(run_id).name == run_id
     assert replace(_state(), run_id=run_id).run_id == run_id
+
+
+def test_state_saved_before_the_integration_field_still_loads():
+    original = _state()
+    st.save_state(original)
+    path = st.run_dir(original.run_id) / "state.json"
+    data = json.loads(path.read_text())
+    del data["request"]["integration"]
+    del data["rounds"][0]["integration_passed"]
+    path.write_text(json.dumps(data))
+
+    loaded = st.load_state(original.run_id)
+
+    assert loaded.request.integration == () and loaded.rounds[0].integration_passed is None
+    assert loaded == original

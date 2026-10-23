@@ -19,6 +19,7 @@ from .bench import BENCH_TIMEOUT_S, bench_node, record_bench
 from .claude_cli import find_claude
 from .config import Backend, ClusterConfig, load_config, load_key
 from .errors import DelegateError
+from .integration import check_packages
 from .goals import MAX_BUDGET, GoalStore
 from .housekeeping import clean_done, clean_run, merge_run
 from .outcome import OK_STATUSES
@@ -72,6 +73,15 @@ def _test_cmd(raw: str | None) -> str | None:
     return raw
 
 
+def _integration(raw: list[str] | tuple[str, ...] | None, test: str | None, scope: tuple[str, ...]) -> tuple[str, ...]:
+    """--integration packages: same rules as the queue's field, found before any worktree exists."""
+    packages = tuple(raw or ())
+    if packages and test is None:
+        raise DelegateError("integration требует test")
+    check_packages(packages, scope)
+    return packages
+
+
 def _timeout(value: int) -> int:
     if not 1 <= value <= MAX_TIMEOUT_S:
         raise DelegateError(f"--timeout: от 1 до {MAX_TIMEOUT_S} секунд")
@@ -97,9 +107,11 @@ def _run_step(cfg: ClusterConfig, cwd: Path, args: argparse.Namespace) -> dict:
                 data = gitops.show_file(repo, base, rel)
                 if data is not None:
                     check_text(data.decode("utf-8", errors="replace"), f"--read {rel}")
+    integration = _integration(args.integration, args.test, scope.entries)
     request = RunRequest(
         str(repo), spec, scope.entries, scope.read, _test_cmd(args.test), args.size, args.worker, args.reviewer,
         args.fix_rounds, args.questions, args.arbiter, _timeout(args.timeout), args.scout, scope.artifacts,
+        integration=integration,
     )
     return build_report(start_run(cfg, request, scope, dict(os.environ), base=base))
 

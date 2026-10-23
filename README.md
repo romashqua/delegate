@@ -297,10 +297,11 @@ delegate turns --log node.log [--top 5]              # скорость по х�
 
 ## Очередь шагов: delegate batch
 
-`delegate batch queue.json` проходит шаги из файла по одному, каждый как `delegate run`, без вызовов Claude. Рядом пишутся `queue.state.json` и `queue.log`; повторный запуск пропускает готовые шаги. Формат: `{"repo": путь|null, "defaults": {...}, "steps": [...]}`; у шага обязательны `id`, `spec`, `scope`, остальные поля: `read`, `test`, `base`, `size`, `worker`, `reviewer`, `fix_rounds`, `questions`, `arbiter`, `scout`, `timeout`, `base_red_ok`.
+`delegate batch queue.json` проходит шаги из файла по одному, каждый как `delegate run`, без вызовов Claude. Рядом пишутся `queue.state.json` и `queue.log`; повторный запуск пропускает готовые шаги. Формат: `{"repo": путь|null, "defaults": {...}, "steps": [...]}`; у шага обязательны `id`, `spec`, `scope`, остальные поля: `read`, `test`, `base`, `size`, `worker`, `reviewer`, `fix_rounds`, `questions`, `arbiter`, `scout`, `timeout`, `base_red_ok`, `integration`.
 
 - Ревьюер ответил не JSON-вердиктом: вердикт запрашивается ещё раз. Если и второй раз не по формату, а `test` шага зелёный, шаг `ok` (`report_status` остаётся `unreviewed`, в `error` пометка «вердикт не по формату, test зелёный»). Красный `test` или ревьюер, который не ответил вовсе, дают `failed`.
 - `scope` внутри git-подмодуля очередь отклоняет сразу, до запуска: «scope … в подмодуле …: укажи repo=<repo>/<подмодуль>».
+- `integration` — список Go-пакетов (`./svc/x` или `./svc/x/...`), каждый обязан покрывать путь из `scope`; нужен `test`, в `defaults` не кладётся. После зелёного `test` delegate сам гоняет их integration-тесты на Docker вне песочницы: `go test -tags integration -p 1 -count=1 -timeout=<timeout>s <пакеты>` из worktree шага, один такой прогон на машину (замок `integration.lock`, ожидание не дольше `timeout`). Красный прогон идёт исполнителю следующим раундом; нет `go` или сокета Docker — ошибка инфраструктуры (`error`), без раунда правки. На базе integration не гоняется. Из CLI: `delegate run --integration PKG` (повторяемый, нужен `--test`).
 - `test` шага сначала запускается на базе (HEAD, ветка `base` или ветка предыдущего шага) во временном worktree, в тесте-песочнице, не дольше `timeout` шага. Красный — шаг `failed` с «test красный на базе до шага», исполнитель не стартует. `"base_red_ok": true` отключает проверку для шага, у которого база красная по замыслу (приёмочные тесты написал прошлый шаг).
 
 ## Автопилот

@@ -38,6 +38,9 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
     run.add_argument("--scope", nargs="+", required=True, help="файлы и каталоги, которые можно менять")
     run.add_argument("--read", nargs="*", default=[], help="файлы-контекст (только чтение)")
     run.add_argument("--test", help="команда приёмочных тестов (выполняется в песочнице)")
+    run.add_argument("--integration", action="append", metavar="PKG",
+                     help="Go-пакет (./svc/x или ./svc/x/...) в scope: после зелёного --test delegate гоняет его "
+                          "integration-тесты на Docker вне песочницы; повторяемый, нужен --test")
     run.add_argument("--size", choices=("big", "small"), default="small")
     run.add_argument("--worker", choices=WORKERS, default="auto")
     run.add_argument("--reviewer", choices=(*WORKERS, "none"), default="auto")

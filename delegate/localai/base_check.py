@@ -1,6 +1,7 @@
 """A step's `test` on its base, before the executor starts. A queue step whose test is already red on the base
 cannot pass whatever the worker writes; finding that out costs one test run instead of a whole step. The base is
-checked out into a throwaway detached worktree and the test runs in the same sandbox as the pipeline's test step."""
+checked out into a throwaway detached worktree and the test runs in the same sandbox as the pipeline's test step.
+The step's `integration` packages are not run on the base: step 0 with acceptance tests is red by design."""
 from __future__ import annotations
 
 import shutil

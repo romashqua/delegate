@@ -1,3 +1,4 @@
+import argparse
 import json
 import stat
 import sys
@@ -7,6 +8,7 @@ import pytest
 
 from conftest import GOOD_BODY, TEST_CMD, git, write_cluster_env
 from localai import cli, commands, slots
+from localai.batch import Step
 from localai.paths import state_root, worktrees_dir
 
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="tests run under Seatbelt")
@@ -263,3 +265,47 @@ def test_queue_add_resolves_scope_from_the_current_directory_and_checks_it_now(c
     assert nested["goal"]["direct"]["scope"] == ["pkg/calc.py"]
     assert code != 0 and escaped["status"] == "error"
     assert size_code != 0
+
+
+# --- --integration -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--test", "go test ./calc", "--integration", "./other"], "не покрывает ни одного пути scope"),
+        (["--test", "go test ./calc", "--integration", "./calc;rm"], "пакет"),
+        (["--integration", "./calc"], "integration требует test"),
+    ],
+)
+def test_run_refuses_bad_integration_before_any_worktree(capsys, env_file, repo, spec_file, monkeypatch, extra, message):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(commands, "start_run", lambda *a, **k: pytest.fail("a run must not start"))
+
+    code, out = _main(capsys, "--env-file", str(env_file), "run", "--spec", str(spec_file), "--scope", "calc/x.go",
+                      *extra)
+
+    assert code == 2 and message in out["error"]
+
+
+def test_run_passes_integration_packages_into_the_request(capsys, env_file, repo, spec_file, monkeypatch):
+    monkeypatch.chdir(repo)
+    seen = []
+    monkeypatch.setattr(commands, "start_run", lambda cfg, request, *a, **k: seen.append(request))
+    monkeypatch.setattr(commands, "build_report", lambda state: {"status": "ok"})
+
+    code, _ = _main(capsys, "--env-file", str(env_file), "run", "--spec", str(spec_file), "--scope", "calc/x.go",
+                    "--test", "go test ./calc", "--integration", "./calc", "--integration", "./calc/...")
+
+    assert code == 0 and seen[0].integration == ("./calc", "./calc/...")
+
+
+def test_batch_step_carries_integration_into_the_request(env_file, repo, spec_file, monkeypatch):
+    seen = []
+    monkeypatch.setattr(commands, "start_run", lambda cfg, request, *a, **k: seen.append(request))
+    monkeypatch.setattr(commands, "build_report", lambda state: {"status": "ok"})
+    step = Step("A", str(spec_file), ("calc/x.go",), (), "go test ./calc", "small", "auto", "none", 0, "claude",
+                "claude", "off", 60, None, integration=("./calc",))
+
+    commands._batch_step(commands._config(argparse.Namespace(env_file=str(env_file))), step, None, repo)
+
+    assert seen[0].integration == ("./calc",) and seen[0].test == "go test ./calc"

@@ -1,5 +1,6 @@
 """One round after the worker (or the arbiter) stopped: integrity and scope check, commit to the run
-branch, sandboxed tests, cross-review. Nothing is committed when the round violates the scope."""
+branch, sandboxed tests (then Docker integration tests), cross-review. Nothing is committed when the round
+violates the scope."""
 from __future__ import annotations
 
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 from . import gitops, test_guard
 from .claude_cli import ClaudeReply, run_claude, worker_argv, worker_env
 from .errors import DelegateError
+from .integration import run_integration
 from .paths import tmp_dir
 from .prompts import tests_summary, worker_continue, worker_system
 from .review import Review, cross_review
@@ -30,7 +32,7 @@ def call_worker(ctx: RunContext, state: RunState, prompt: str, label: str, new_s
     if ctx.worker is None or ctx.worker_key is None:
         raise DelegateError(f"у запуска {state.run_id} нет исполнителя на кластере")
     request = state.request
-    system = worker_system(request.scope, request.read, request.test, ctx.test_wrapper)
+    system = worker_system(request.scope, request.read, request.test, ctx.test_wrapper, request.integration)
     if new_session:
         argv = worker_argv(ctx.claude_bin, ctx.settings, system, session_id=state.session_id)
     else:
@@ -102,6 +104,18 @@ def _tests(ctx: RunContext, state: RunState, index: int) -> TestOutcome:
     return run_tests(state.request.test or "", box, state.request.timeout_s, log)
 
 
+def _checks(ctx: RunContext, state: RunState, index: int) -> tuple[TestOutcome, bool | None]:
+    """The test step, then (only after it is green) the Docker integration step. The returned outcome is the one
+    that decides the round: integration's when it ran, so needs_fix and final_status need no changes."""
+    tests = _tests(ctx, state, index)
+    if tests.passed is not True or not state.request.integration:
+        return tests, None
+    log = ctx.run_dir / "logs" / f"integration-{index}.log"
+    request = state.request
+    outcome = run_integration(request.integration, Path(state.worktree), tmp_dir(state.run_id), request.timeout_s, log)
+    return outcome, outcome.passed
+
+
 def _review(ctx: RunContext, state: RunState, head: str, round_: Round) -> Review | None:
     """Cross-review inside the reviewer's review slot, so it never competes with another review or ask."""
     reviewer, key = ctx.reviewer, ctx.reviewer_key
@@ -130,7 +144,8 @@ def _stopped(state: RunState, round_: Round) -> tuple[RunState, Round]:
 def finish_round(ctx: RunContext, state: RunState, reply: ClaudeReply, by: str, force_tests: bool = False,
                  review: bool = True, recheck: bool = False) -> tuple[RunState, Round]:
     """`recheck`: test and review the branch tip even when this round committed nothing (a continuation
-    that found the work done). `review=False` skips the review of a round that will be continued."""
+    that found the work done). `review=False` skips the review of a round that will be continued. The step's
+    Docker integration tests run after a green test and decide the round's test verdict when they do."""
     started = time.monotonic()
     wt = Path(state.worktree)
     blank = Round(len(state.rounds), by, reply.ok, reply.error, (), (), (), None, None, "", None, None, reply.seconds,
@@ -149,13 +164,15 @@ def finish_round(ctx: RunContext, state: RunState, reply: ClaudeReply, by: str, 
     rechecked = recheck and not commit and head != state.base_commit
     checked = bool(commit) or rechecked
     before_tests = snapshot(wt, ctx.scope.artifacts)
-    tests = _tests(ctx, state, blank.index) if state.request.test and (checked or force_tests) else None
+    run_checks = bool(state.request.test) and (checked or force_tests)
+    tests, integration_passed = _checks(ctx, state, blank.index) if run_checks else (None, None)
     after_tests = snapshot(wt, ctx.scope.artifacts) if tests else before_tests
     round_ = replace(
         blank, changed=check.changed, ignored=check.ignored, commit=commit,
         tests_passed=tests.passed if tests else None,
         test_tail=tests.tail if tests and not tests.passed else "", test_error=tests.error if tests else None,
         test_changes=_diff_keys(before_tests, after_tests), rechecked=rechecked,
+        integration_passed=integration_passed,
     )
     if review and checked:
         round_ = replace(round_, review=_review(ctx, state, head, round_))

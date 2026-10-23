@@ -446,3 +446,49 @@ def test_base_check_crash_fails_only_that_step(tmp_path, repo):
 
     assert saved(path)["A"]["status"] == "failed" and "нет места" in saved(path)["A"]["error"]
     assert saved(path)["B"]["status"] == "ok"
+
+
+# --- integration: Go packages run on Docker after a green test ------------------------------------------------------
+
+def test_load_takes_integration_packages_into_the_step(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", scope=["svc/a/x.go"], integration=["./svc/a"]),
+                                        step("B", scope=["svc/b/x.go"])])
+
+    a, b = load_queue(path, lambda: repo).steps
+
+    assert a.integration == ("./svc/a",) and b.integration == ()
+
+
+@pytest.mark.parametrize("extra, message", [
+    ({"integration": ["./a/../b"]}, r"шаг A.*integration\[0\].*пакет"),
+    ({"integration": ["./other"]}, r"шаг A.*не покрывает ни одного пути scope"),
+    ({"integration": "./a"}, r"шаг A integration: ожидался список"),
+    ({"integration": [""]}, r"шаг A integration: ожидался список"),
+    ({"integration": ["./a"], "test": None}, r"шаг A.*integration требует test"),
+])
+def test_load_rejects_bad_integration(tmp_path, repo, extra, message):
+    path = write_queue(tmp_path, repo, [step("A", scope=["a/x.go"], **extra)])
+
+    with pytest.raises(DelegateError, match=message):
+        load_queue(path, lambda: repo)
+
+
+def test_load_refuses_integration_without_a_test_key(tmp_path, repo):
+    raw = {"id": "A", "spec": "specs/A.md", "scope": ["a/x.go"], "integration": ["./a"]}
+    path = write_queue(tmp_path, repo, [raw])
+
+    with pytest.raises(DelegateError, match="integration требует test"):
+        load_queue(path, lambda: repo)
+
+
+def test_integration_is_a_step_field_not_a_default(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", scope=["a/x.go"])], defaults={"integration": ["./a"]})
+
+    with pytest.raises(DelegateError, match="defaults"):
+        load_queue(path, lambda: repo)
+
+
+def test_empty_integration_list_means_none(tmp_path, repo):
+    path = write_queue(tmp_path, repo, [step("A", integration=[], test=None)])
+
+    assert load_queue(path, lambda: repo).steps[0].integration == ()

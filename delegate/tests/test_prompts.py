@@ -34,3 +34,16 @@ def test_worker_summary_is_short():
     text = worker_system(("a.py",), (), "pytest -q")
 
     assert "at most 5 lines" in text
+
+
+def test_worker_is_told_delegate_runs_the_integration_packages_on_docker():
+    text = worker_system(("a.go",), (), "go test ./a", integration=("./svc/a", "./pkg/b/..."))
+
+    assert "./svc/a, ./pkg/b/..." in text
+    assert "integration" in text and "Docker" in text and "do not try to run them" in text
+
+
+def test_worker_without_integration_gets_no_docker_note():
+    text = worker_system(("a.go",), (), "go test ./a")
+
+    assert "Docker" not in text and "integration" not in text

@@ -6,7 +6,9 @@ Nothing is merged into the user's branch here — that stays `delegate merge`.
 
 Queue file: {"repo": path|null, "defaults": {...}, "steps": [step, ...]}. A step: id, spec, scope, and optionally
 read, test, base, size, worker, reviewer, fix_rounds, questions, arbiter, scout, timeout (all but id, spec, scope,
-read, test, base may sit in "defaults") and `base_red_ok`. Before a step with `test` starts, its `test` runs on the
+read, test, base may sit in "defaults"), `base_red_ok` and `integration`: a list of Go packages (`./svc/x` or
+`./svc/x/...`, each covering a path of `scope`) whose integration tests delegate runs on Docker, outside the
+sandbox, after a green `test` (needs `test`; never in "defaults"). Before a step with `test` starts, its `test` runs on the
 base (HEAD, the `base` branch or the branch of an earlier step) in a throwaway worktree, within the step's
 `timeout`: a red base fails the step without an executor. `"base_red_ok": true` turns that off, for a step whose
 base is red by design (an earlier step wrote the acceptance tests). A scope path inside a git submodule is
@@ -27,6 +29,7 @@ from . import gitops
 from . import notify as notify_mod
 from .batch_state import StepState, load_done, save_state, stamp
 from .errors import DelegateError, Interrupted
+from .integration import check_packages
 from .outcome import OK_STATUSES
 from .procs import append_private
 from .review import FORMAT_ISSUE
@@ -38,7 +41,7 @@ FIX_ROUNDS = range(4)
 # the defaults of `delegate run`, except questions/arbiter: a queue runs unattended, so Claude answers (s252)
 BUILTIN = {"size": "small", "worker": "auto", "reviewer": "auto", "fix_rounds": 1, "questions": "claude",
            "arbiter": "claude", "scout": "auto", "timeout": 3600}
-STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", "base_red_ok", *BUILTIN})
+STEP_KEYS = frozenset({"id", "spec", "scope", "read", "test", "base", "base_red_ok", "integration", *BUILTIN})
 STEP_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MAX_QUEUE_BYTES = 1_000_000
 MAX_ERROR_CHARS = 300
@@ -62,6 +65,7 @@ class Step:
     timeout: int
     base: str | None  # id of an earlier step, or a branch/commit as in `run --base`; None = HEAD
     base_red_ok: bool = False  # the base is red by design: skip the test-on-base check
+    integration: tuple[str, ...] = ()  # Go packages for the Docker integration run after a green test
 
 
 @dataclass(frozen=True)
@@ -121,10 +125,14 @@ def _build_step(raw: Any, defaults: dict, repo: Path, position: int) -> Step:
         choices = {name: _choice(name, merged[name]) for name in CHOICES}
         scope = _str_list("scope", merged.get("scope"), required=True)
         read = _str_list("read", merged.get("read", []), required=False)
+        integration = _str_list("integration", merged.get("integration", []), required=False)
+        if integration and merged.get("test") is None:
+            raise DelegateError("integration требует test")
+        check_packages(integration, scope)
     except DelegateError as exc:
         raise DelegateError(f"{label} {exc}") from exc
     return Step(sid, str(repo / spec), scope, read, merged.get("test"), fix_rounds=rounds, timeout=timeout,
-                base=merged.get("base"), base_red_ok=red_ok, **choices)
+                base=merged.get("base"), base_red_ok=red_ok, integration=integration, **choices)
 
 
 def _check_bases(steps: tuple[Step, ...]) -> None:
