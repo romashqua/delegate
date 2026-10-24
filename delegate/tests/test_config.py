@@ -155,6 +155,19 @@ def test_gpu_node_is_a_local_backend_with_one_slot_by_default(tmp_path):
     assert (gpu.worker_slots, gpu.review_slots) == (1, 1)
 
 
+def test_node_context_is_optional_and_read_from_ctx_variable(tmp_path):
+    cfg = load_config(_write(tmp_path, FULL_ENV + "GPU_NODE=10.5.0.20:8080\nGPU_MODEL=m\nGPU_CTX=131072\n"))
+
+    assert cfg.get("gpu").context == 131072
+    assert cfg.get("mac").context is None
+
+
+@pytest.mark.parametrize("value", ["0", "1000", "x", "-1", "99999999"])
+def test_node_context_is_validated(tmp_path, value):
+    with pytest.raises(DelegateError, match="GPU_CTX"):
+        load_config(_write(tmp_path, f"GPU_NODE=10.5.0.20:8080\nGPU_MODEL=m\nGPU_CTX={value}\n"))
+
+
 def test_gpu_node_comes_first_among_backends(tmp_path):
     cfg = load_config(_write(tmp_path, FULL_ENV + "GPU_NODE=10.5.0.20:8080\nGPU_MODEL=m\n"))
 

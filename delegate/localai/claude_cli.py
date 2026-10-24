@@ -125,6 +125,9 @@ def worker_env(source: Mapping[str, str], backend: Backend, key: str, config_dir
         **WORKER_QUIET_ENV,
         **(tools or {}),
     }
+    if backend.context is not None:
+        # compaction must fire before the node's own limit, not at Claude Code's 200k guess
+        extra["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(backend.context)
     return allowlisted_env(source, extra)
 
 

@@ -21,6 +21,8 @@ MAX_SLOTS = 8
 # Local llama-server nodes in cluster.env, (name, variable prefix); gpu is the RTX 4090 server.
 LOCAL_NODES = (("gpu", "GPU"), ("mac", "MAC"), ("lenovo", "LENOVO"))
 LOCAL_REVIEW_SLOTS = 1
+# <NAME>_CTX: tokens one request may hold on the node (llama-server --ctx-size per slot)
+MIN_CTX, MAX_CTX = 4096, 4_194_304
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class Backend:
     health_path: str
     worker_slots: int = 1  # concurrent workers
     review_slots: int = 1  # concurrent reviews, asks and scouts
+    context: int | None = None  # request window; None — Claude Code's own guess (200k for an unknown model)
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,16 @@ def _slots(env: Mapping[str, str], name: str, cloud: bool) -> tuple[int, int]:
     return max(1, total - LOCAL_REVIEW_SLOTS), LOCAL_REVIEW_SLOTS
 
 
+def _context(env: Mapping[str, str], prefix: str) -> int | None:
+    var = f"{prefix}_CTX"
+    raw = env.get(var)
+    if raw is None:
+        return None
+    if not raw.isdigit() or not MIN_CTX <= int(raw) <= MAX_CTX:
+        raise DelegateError(f"{var}: нужно целое от {MIN_CTX} до {MAX_CTX}, получено {raw!r}")
+    return int(raw)
+
+
 def _require(env: Mapping[str, str], names: tuple[str, ...]) -> bool:
     present = [name for name in names if env.get(name)]
     if present and len(present) != len(names):
@@ -97,7 +110,8 @@ def _local_backends(env: Mapping[str, str], key_file: Path) -> list[Backend]:
         if _require(env, (f"{prefix}_NODE", f"{prefix}_MODEL")):
             url = _host_port(env, f"{prefix}_NODE")
             model = _model(env, f"{prefix}_MODEL")
-            found.append(Backend(name, url, model, key_file, False, "/health", *_slots(env, name, False)))
+            found.append(Backend(name, url, model, key_file, False, "/health", *_slots(env, name, False),
+                                 context=_context(env, prefix)))
     if _require(env, ("NVIDIA_PROXY", "NVIDIA_MODEL")):
         url = _host_port(env, "NVIDIA_PROXY")
         model = _model(env, "NVIDIA_MODEL")

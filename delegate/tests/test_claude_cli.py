@@ -66,6 +66,16 @@ def test_worker_env_is_an_allowlist_pointing_at_the_backend():
                    "CLAUDE_CODE_USE_BEDROCK", "CLAUDECODE", "HTTPS_PROXY"):
         assert leaked not in env
     assert env["PATH"] == "/bin" and env["HOME"] == "/h"
+    assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in env
+
+
+def test_worker_env_compacts_at_the_node_context_window():
+    # Claude Code assumes 200k for an unknown model and overflows a 131k llama-server (s261: W26, W29)
+    backend = Backend("gpu", "http://10.5.0.20:8080", "qwen3.8-27b", Path("/k"), False, "/health", context=131072)
+
+    env = worker_env(USER_ENV, backend, "local-key", Path("/cfg"), timeout_s=900)
+
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "131072"
 
 
 def test_architect_env_uses_subscription_not_api():
