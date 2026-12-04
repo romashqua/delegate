@@ -1,5 +1,5 @@
 [Unit]
-Description=local-ai: GPU node (llama-server, Qwen3.8-27B on RTX 4090)
+Description=local-ai: GPU node (llama-server on RTX 4090; QUANT in gpu/serve.sh, Qwen4-35B-A3B by default)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -7,9 +7,10 @@ StartLimitIntervalSec=0
 [Service]
 # Другие настройки: systemctl --user edit local-ai-node
 #   [Service]
-#   Environment=QUANT=q4_k_xl      (там же CTX, SLOTS, MTP, FIT_TARGET)
+#   Environment=QUANT=qwen4_q4xl N_CPU_MOE=4  (там же CTX, SLOTS, MTP, FIT_TARGET)
 ExecStart=%h/local-ai/gpu/serve.sh
-Restart=on-failure
+# always: старый узел (22 ноя) умер без ошибки в логе — on-failure такой выход мог не поднять
+Restart=always
 RestartSec=15
 TimeoutStopSec=60
 UMask=0077
