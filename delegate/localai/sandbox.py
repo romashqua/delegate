@@ -77,9 +77,16 @@ def _subpaths(paths: tuple[Path, ...]) -> str:
 
 
 def _ancestors(box: SandboxSpec) -> str:
-    """stat() of the denied directories above WT and TMP (not their listings): without it the shell
-    cannot resolve a path inside the worktree and `cd sub && ...` fails with 'Not a directory'."""
-    dirs = sorted({parent for path in (box.wt, box.tmp) for parent in _real(path).parents})
+    """stat() of the denied directories above WT, TMP and the readable toolchain dirs (not their listings):
+    without it the shell cannot resolve a path inside the worktree (`cd sub && ...` fails with 'Not a
+    directory'), and `~/.local/bin/pytest` from `uv tool` dies in realpath under ~/.local/share/uv."""
+    dirs = {parent for path in (box.wt, box.tmp) for parent in _real(path).parents}
+    # Readable dirs' ancestors stop short of secrets and other runs' worktrees (the repo path comes from the user:
+    # a repo under ~/.claude would otherwise make ~/.claude stat-able past its deny rule).
+    blocked = tuple(_real(p) for p in (*secret_paths(), worktrees_dir()))
+    for path in readable_paths(box.repo):
+        dirs |= {d for d in _real(path).parents if not any(d == b or b in d.parents for b in blocked)}
+    dirs = sorted(dirs)
     return " ".join(f"(literal {_quote(d)})" for d in dirs)
 
 

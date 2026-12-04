@@ -279,3 +279,41 @@ def test_tests_can_cd_into_subdirectories_of_a_worktree_under_home(tmp_path):
 
     assert entered.passed is True, entered.tail
     assert listing.passed is False, listing.tail  # ancestors are stat-able, not listable
+
+
+@darwin_only
+def test_tests_can_resolve_tools_installed_under_readable_home_dirs(tmp_path):
+    """Regression (04 dec): `~/.local/bin/pytest` from `uv tool` failed with 'realpath: .../uv/tools/pytest/bin/:
+    Operation not permitted' — .local/share/uv was readable, but its denied ancestors (.local, .local/share)
+    could not be stat'ed, so the path never resolved."""
+    from localai.paths import tmp_dir, worktrees_dir
+
+    wt, git_dir = worktrees_dir() / "20261204-120000-abcdef", tmp_path / "maingit"
+    wt.mkdir(parents=True)
+    git_dir.mkdir()
+    (wt / ".git").write_text("gitdir: x\n")
+    tool_bin = Path.home() / ".local/share/uv/tools/fake/bin"
+    tool_bin.mkdir(parents=True)
+    spec = SandboxSpec(wt, git_dir, tmp_dir("20261204-120000-abcdef"), tmp_path)
+
+    resolved = run_tests(f"cd {tool_bin} && pwd -P", spec, 30, tmp_path / "logs" / "tool.log")
+    listing = run_tests(f"ls {Path.home() / '.local'}", spec, 30, tmp_path / "logs" / "ls.log")
+
+    assert resolved.passed is True, resolved.tail
+    assert listing.passed is False, listing.tail  # ancestors are stat-able, not listable
+
+
+def test_readable_path_ancestors_never_reach_into_secret_dirs(tmp_path):
+    """Security review L1: a repo under a secret dir (~/.claude/p) must not make that dir stat-able
+    through the ancestors of its .venv/node_modules."""
+    from localai.sandbox import seatbelt_profile
+
+    repo = Path.home() / ".claude" / "p"
+    spec = SandboxSpec(tmp_path / "wt", tmp_path / "git", tmp_path / "tmp", repo)
+
+    profile = seatbelt_profile(spec)
+
+    secret = str(Path(os.path.realpath(Path.home() / ".claude")))
+    metadata = next(line for line in profile.splitlines() if "file-read-metadata" in line)
+    assert f'(literal "{secret}")' not in metadata
+    assert f'(literal "{secret}/p")' not in metadata

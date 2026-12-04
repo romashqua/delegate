@@ -19,7 +19,7 @@ SECRET_PATHS = (
     ".pypirc", ".pgpass", ".my.cnf", ".vault-token", ".terraformrc", ".terraform.d", ".gradle/gradle.properties",
     ".m2/settings.xml", ".cargo/credentials", ".cargo/credentials.toml", ".zsh_history", ".bash_history",
     ".python_history", ".claude.json", ".claude", "Library/Keychains", "Library/Cookies",
-    ".pub-cache/credentials.json",
+    ".pub-cache/credentials.json", ".local/share/uv/credentials",
 )
 TOOLCHAIN_READ = (
     ".pyenv", ".local/bin", ".local/lib", ".local/share/uv", ".cache/uv", ".cargo/bin", ".cargo/registry",
