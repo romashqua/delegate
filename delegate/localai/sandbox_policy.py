@@ -26,7 +26,7 @@ TOOLCHAIN_READ = (
     ".cargo/git", ".rustup", ".nvm", ".volta", ".bun", ".deno", "go", ".sdkman", ".asdf", ".local/share/mise",
     ".rbenv", ".nodenv", ".jenv", "miniconda3", "miniforge3", "anaconda3", ".conda", ".local/share/virtualenvs",
     ".npm", ".local/share/pnpm", "Library/pnpm", ".m2/repository", ".gradle/caches", ".gradle/wrapper",
-    ".pub-cache",
+    ".pub-cache", "fvm", ".fvm",  # fvm SDKs: package_config points flutter/flutter_test there
 )
 REPO_DEPENDENCY_DIRS = (".venv", "node_modules")  # e.g. `<repo>/.venv/bin/python -m pytest`
 DASHBOARD_PORT = 8765

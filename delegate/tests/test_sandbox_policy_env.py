@@ -20,3 +20,11 @@ def test_pub_cache_is_readable(repo):
 def test_pub_cache_credentials_stay_secret():
     """The pub.dev publish token is denied even though ~/.pub-cache is readable (deny-after-allow)."""
     assert Path.home() / ".pub-cache" / "credentials.json" in secret_paths()
+
+
+def test_fvm_sdks_are_readable(repo):
+    """Flutter via fvm: the main tree's package_config points flutter/flutter_test into ~/fvm/versions/<v>;
+    without the read the analyzer sees no SDK packages (D14 base-test: 25 517 errors, uri_does_not_exist)."""
+    paths = readable_paths(repo)
+    assert Path.home() / "fvm" in paths
+    assert Path.home() / ".fvm" in paths
