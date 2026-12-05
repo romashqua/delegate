@@ -24,6 +24,8 @@ from .sandbox_policy import readable_paths, secret_paths, tool_env
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 TAIL_LINES = 60
+# no output for this long kills the tests: a hung flutter_tester idled a node for 600 s (s316-18)
+TEST_IDLE_S = 180
 PROFILE_HEAD = """(version 1)
 (allow default)
 (deny file-write*)
@@ -146,6 +148,6 @@ def run_tests(cmd: str, box: SandboxSpec, timeout_s: float, log_path: Path) -> T
         return TestOutcome(None, None, "", str(exc))
     argv = (_srt_argv if kind == "srt" else _seatbelt_argv)(cmd, real, log_path.parent)
     env = allowlisted_env(os.environ, extra)
-    result = run_process(argv, cwd=real.wt, env=env, timeout_s=timeout_s, log_path=log_path)
+    result = run_process(argv, cwd=real.wt, env=env, timeout_s=timeout_s, log_path=log_path, idle_s=TEST_IDLE_S)
     tail = result.tail(TAIL_LINES) or f"[код {result.exit_code}, вывода нет]"
     return TestOutcome(result.exit_code == 0, result.exit_code, tail, None)

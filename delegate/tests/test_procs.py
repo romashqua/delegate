@@ -115,3 +115,46 @@ def test_stop_all_kills_children_of_other_threads_and_blocks_new_ones(tmp_path, 
 
     assert results and results[0].exit_code != 0
     assert refused.exit_code == 127 and "останавливается" in refused.stderr
+
+
+def test_idle_watchdog_kills_a_silent_group(tmp_path):
+    """s316-19: a hung flutter_tester printed nothing for 600 s; no output for idle_s kills the group."""
+    marker = tmp_path / "late"
+    script = f"echo a; (sleep 2; touch {marker}) & sleep 30"
+    started = time.monotonic()
+
+    result = run_process(["/bin/sh", "-c", script], cwd=tmp_path, env={}, timeout_s=60, idle_s=1)
+    time.sleep(2.5)
+
+    assert result.timed_out and result.exit_code is None
+    assert time.monotonic() - started <= 6
+    assert result.stdout.strip() == "a"
+    assert "[нет вывода 1 с]" in result.stderr
+    assert not marker.exists()
+
+
+def test_idle_watchdog_spares_a_process_that_keeps_printing(tmp_path):
+    script = "for i in 1 2 3 4 5; do echo $i; echo e$i >&2; sleep 0.4; done; exit 2"
+
+    result = run_process(["/bin/sh", "-c", script], cwd=tmp_path, env={}, timeout_s=30, idle_s=1)
+
+    assert (result.exit_code, result.timed_out) == (2, False)
+    assert result.stdout.split() == ["1", "2", "3", "4", "5"]
+    assert result.stderr.split() == ["e1", "e2", "e3", "e4", "e5"]
+
+
+def test_idle_watchdog_still_honours_the_overall_timeout(tmp_path):
+    script = "while true; do echo x; sleep 0.2; done"
+    started = time.monotonic()
+
+    result = run_process(["/bin/sh", "-c", script], cwd=tmp_path, env={}, timeout_s=1, idle_s=5)
+
+    assert result.timed_out and result.exit_code is None
+    assert time.monotonic() - started < 6
+    assert "[таймаут 1 с]" in result.stderr
+
+
+def test_idle_watchdog_feeds_stdin(tmp_path):
+    result = run_process(["/bin/cat"], cwd=tmp_path, env={}, timeout_s=10, stdin_text="привет", idle_s=5)
+
+    assert result.stdout == "привет" and result.exit_code == 0
