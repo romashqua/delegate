@@ -2,7 +2,8 @@
 
 llama-server serves `GET /slots` behind a Bearer key; speed is the growth of `n_decoded`
 between two polls of the same task. MTPLX has no /slots: its requests in flight from
-`GET /v1/mtplx/snapshot` are shown as slots. The delegate web panel shows this, it is not logged.
+`GET /v1/mtplx/snapshot` are shown as slots. oMLX has neither: `GET /api/status` gives the number of
+requests in flight and a server-wide completion-token counter (speed is its growth). The delegate web panel shows this, it is not logged.
 """
 from __future__ import annotations
 
@@ -132,25 +133,49 @@ def parse_mtplx_snapshot(payload: object) -> tuple[SlotSample, ...]:
     return tuple(_in_flight_slot(i, n_ctx, elem) for i, elem in enumerate(in_flight))
 
 
-def _get_slots(base_url: str, headers: dict, timeout: float) -> tuple[SlotSample, ...]:
-    """llama-server /slots; on its 404 the node is MTPLX and its snapshot is read instead."""
+def parse_omlx_status(payload: object, n_ctx: int) -> tuple[SlotSample, ...]:
+    """oMLX /api/status: one busy slot per active request, the first carrying the server's completion-token
+    counter (task 0) so its growth reads as speed; an idle node is one free slot."""
+    if not isinstance(payload, dict):
+        raise ValueError(f"oMLX: нужен JSON-объект, получено {type(payload).__name__}")
+    active, total = payload.get("active_requests"), payload.get("total_completion_tokens", 0)
+    if not _is_int(active) or active < 0 or not _is_int(total) or total < 0:
+        raise ValueError("oMLX: active_requests и total_completion_tokens должны быть целыми >= 0")
+    if not active:
+        return (SlotSample(0, n_ctx, False, None, 0),)
+    return tuple(SlotSample(i, n_ctx, True, 0 if i == 0 else None, total if i == 0 else 0) for i in range(active))
+
+
+def _get_json_or_404(url: str, headers: dict, timeout: float) -> object | None:
     try:
-        return parse_slots(http_json(f"{base_url}/slots", headers=headers, timeout=timeout))
+        return http_json(url, headers=headers, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-    return parse_mtplx_snapshot(http_json(f"{base_url}/v1/mtplx/snapshot", headers=headers, timeout=timeout))
+    return None
+
+
+def _get_slots(backend: Backend, headers: dict, timeout: float) -> tuple[SlotSample, ...]:
+    """llama-server /slots; on 404 the MTPLX snapshot; on 404 again oMLX /api/status."""
+    base_url = backend.base_url
+    slots = _get_json_or_404(f"{base_url}/slots", headers, timeout)
+    if slots is not None:
+        return parse_slots(slots)
+    snapshot = _get_json_or_404(f"{base_url}/v1/mtplx/snapshot", headers, timeout)
+    if snapshot is not None:
+        return parse_mtplx_snapshot(snapshot)
+    return parse_omlx_status(http_json(f"{base_url}/api/status", headers=headers, timeout=timeout), backend.context or 0)
 
 
 def fetch_node(backend: Backend, timeout: float = SLOTS_TIMEOUT_S) -> NodeSample:
-    """GET {base_url}/slots (or the MTPLX snapshot) with the Bearer key; network/HTTP/JSON/key errors
+    """GET {base_url}/slots (or the MTPLX snapshot, or oMLX status) with the Bearer key; network/HTTP/JSON/key errors
     become ok=False, and the key never ends up in the error text."""
     if backend.cloud:
         return NodeSample(backend.name, 0.0, False, CLOUD_ERROR, ())
     key = ""
     try:
         key = load_key(backend.key_file)
-        slots = _get_slots(backend.base_url, {"Authorization": f"Bearer {key}"}, timeout)
+        slots = _get_slots(backend, {"Authorization": f"Bearer {key}"}, timeout)
         return NodeSample(backend.name, time.monotonic(), True, None, slots)
     except (DelegateError, *NETWORK_ERRORS, ValueError, RecursionError) as exc:  # RecursionError: nested JSON
         return _failed(backend.name, key, exc)

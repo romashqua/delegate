@@ -9,7 +9,7 @@ import pytest
 
 from localai.config import Backend
 from localai.nodes_live import (LiveSampler, NodeSample, SlotSample, fetch_node, node_view, parse_mtplx_snapshot,
-                                parse_slots)
+                                parse_omlx_status, parse_slots)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -21,6 +21,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(body if not isinstance(body, int) else {"error": "boom"}, 200 if not isinstance(body, int) else body)
         elif self.path == "/v1/mtplx/snapshot" and server.snapshot is not None:
             self._send(server.snapshot)
+        elif self.path == "/api/status" and server.status is not None:
+            self._send(server.status)
         else:
             self._send({"error": "not found"}, 404)
 
@@ -41,6 +43,7 @@ class SlotsServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.slots_payload = []
         self.snapshot = None
+        self.status = None
         self.requests = []
 
     @property
@@ -161,6 +164,36 @@ def test_fetch_node_falls_back_to_mtplx_snapshot_when_slots_is_missing(slots_ser
 
     assert sample.ok and sample.slots[0].decoded == 116 and sample.slots[0].processing
     assert [r["path"] for r in slots_server.requests] == ["/slots", "/v1/mtplx/snapshot"]
+    assert all(r["auth"] == "Bearer gw-key-123" for r in slots_server.requests)
+
+
+def test_parse_omlx_status_idle_node_is_one_free_slot():
+    assert parse_omlx_status({"active_requests": 0, "total_completion_tokens": 744}, 122880) == (
+        SlotSample(0, 122880, False, None, 0),)
+
+
+def test_parse_omlx_status_active_requests_become_busy_slots_with_the_token_counter_on_the_first():
+    slots = parse_omlx_status({"active_requests": 2, "total_completion_tokens": 900}, 122880)
+
+    assert slots == (SlotSample(0, 122880, True, 0, 900), SlotSample(1, 122880, True, None, 0))
+
+
+@pytest.mark.parametrize("payload", [[], {"active_requests": -1}, {"active_requests": "1"},
+                                     {"active_requests": 1, "total_completion_tokens": -5}])
+def test_parse_omlx_status_rejects_wrong_shape(payload):
+    with pytest.raises(ValueError):
+        parse_omlx_status(payload, 122880)
+
+
+def test_fetch_node_falls_back_to_omlx_status_when_slots_and_mtplx_are_missing(slots_server, tmp_path):
+    slots_server.slots_payload = 404
+    slots_server.status = {"active_requests": 1, "total_completion_tokens": 50}
+    backend = Backend("mac", slots_server.url, "m", _key(tmp_path), False, "/health", context=122880)
+
+    sample = fetch_node(backend)
+
+    assert sample.ok and sample.slots == (SlotSample(0, 122880, True, 0, 50),)
+    assert [r["path"] for r in slots_server.requests] == ["/slots", "/v1/mtplx/snapshot", "/api/status"]
     assert all(r["auth"] == "Bearer gw-key-123" for r in slots_server.requests)
 
 
