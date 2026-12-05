@@ -149,6 +149,24 @@ def test_existing_package_config_is_never_overwritten(tmp_path, monkeypatch):
     assert (wt / "app" / ".dart_tool" / "package_config.json").read_text() == "{'packages': ['mine']}\n"
 
 
+def test_lost_package_graph_is_restored_when_package_config_stays(tmp_path, monkeypatch):
+    """build_runner in a worker round dropped .dart_tool/package_graph.json but kept package_config (E1, s316-16):
+    flutter test then crashed with PathNotFoundException. The graph comes back from the main tree on the next run."""
+    _with_sdk(tmp_path, monkeypatch)
+    wt = _wt_with_project(tmp_path, "app")
+    repo = tmp_path / "repo"
+    (wt / "app" / ".dart_tool").mkdir(parents=True)
+    (wt / "app" / ".dart_tool" / "package_config.json").write_text("{'packages': ['mine']}\n")
+    (repo / "app" / ".dart_tool").mkdir(parents=True)
+    (repo / "app" / ".dart_tool" / "package_config.json").write_text("{'packages': []}\n")
+    (repo / "app" / ".dart_tool" / "package_graph.json").write_text("{'roots': []}\n")
+
+    flutter_sdk.flutter_env(repo, wt, tmp_path / "tmp", os.environ["PATH"])
+
+    assert (wt / "app" / ".dart_tool" / "package_config.json").read_text() == "{'packages': ['mine']}\n"
+    assert (wt / "app" / ".dart_tool" / "package_graph.json").read_text() == "{'roots': []}\n"
+
+
 def _pub_is_fresh(project: Path) -> bool:
     """Flutter's own rule for skipping `pub get` (flutter_tools/lib/src/dart/pub.dart, checkUpToDate):
     pubspec.lock exists, pubspec.yaml is older than both pubspec.lock and package_config.json,

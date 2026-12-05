@@ -150,17 +150,23 @@ def _stamp_pub_state(source: Path, target: Path) -> None:
 
 
 def _copy_package_configs(repo: Path, wt: Path, dirs: list[str]) -> None:
-    """Fresh worktrees have no .dart_tool; copy the main tree's package_config (never overwrite)."""
+    """Fresh worktrees have no .dart_tool; copy the main tree's package_config (never overwrite).
+    package_graph.json is restored on its own when missing: build_runner in a worker round can drop it
+    while package_config stays, and flutter test then crashes (PathNotFoundException)."""
     for d in dirs:
         source = repo / d / ".dart_tool" / "package_config.json"
         target = wt / d / ".dart_tool" / "package_config.json"
-        if not source.is_file() or target.is_file():
+        if not source.is_file():
+            continue
+        graph, graph_target = repo / d / ".dart_tool" / "package_graph.json", target.parent / "package_graph.json"
+        if target.is_file():
+            if graph.is_file() and not graph_target.is_file():
+                shutil.copy2(graph, graph_target)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-        graph = repo / d / ".dart_tool" / "package_graph.json"
         if graph.is_file():
-            shutil.copy2(graph, target.parent / "package_graph.json")
+            shutil.copy2(graph, graph_target)
         _stamp_pub_state(repo / d, wt / d)
 
 
